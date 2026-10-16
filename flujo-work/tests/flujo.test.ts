@@ -13,9 +13,15 @@ test('adviceFor elige entre /compact y /clear', () => {
 })
 
 test('plan, memorias y bitácora siempre editables', () => {
-  expect(isEditAllowed('/home/dani/.claude/plans/x.md')).toBe(true)
-  expect(isEditAllowed('/home/dani/work/control_devo/sesiones/2026-10-05.md')).toBe(true)
-  expect(isEditAllowed('/home/dani/work/control_devo/app/main.py')).toBe(false)
+  const repo = '/home/dani/work/control_devo'
+  expect(isEditAllowed('/home/dani/.claude/plans/x.md', '')).toBe(true)
+  expect(isEditAllowed(repo + '/sesiones/2026-10-05.md', repo)).toBe(true)
+  expect(isEditAllowed(repo + '/sesiones/2026-10-05.md', repo + '/')).toBe(true)
+  expect(isEditAllowed(repo + '/app/main.py', repo)).toBe(false)
+  // un sesiones/ dentro del código no es la bitácora
+  expect(isEditAllowed(repo + '/app/sesiones/modelo.py', repo)).toBe(false)
+  // fuera de un repo, sesiones/ no habilita nada
+  expect(isEditAllowed('/tmp/sesiones/x.md', '')).toBe(false)
 })
 
 test('esPush y commitConCoautor reconocen el comando git', () => {
@@ -69,6 +75,9 @@ test('flujo completo: protocolo, plan, commit propio, sin push ni Co-Authored-By
   // Sin plan aprobado, no se edita código
   const edit = { tool: 'Edit', file_path: '/home/dani/work/control_devo/app/x.py', old_string: 'a', new_string: 'b' }
   expect(await deny(edit)).toMatch(/plan aprobado/)
+  // la bitácora del repo sí; un sesiones/ del código, no
+  expect(await deny({ tool: 'Write', file_path: '/home/dani/work/control_devo/sesiones/2026-10-16.md', content: '' })).toBe(undefined)
+  expect(await deny({ tool: 'Write', file_path: '/home/dani/work/control_devo/app/sesiones/m.py', content: '' })).toMatch(/plan aprobado/)
   await $.tool.call({ tool: 'ExitPlanMode' } as never)
   expect(await deny(edit)).toBe(undefined)
 

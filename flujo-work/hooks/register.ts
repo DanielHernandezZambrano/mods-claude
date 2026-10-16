@@ -10,8 +10,8 @@ import type { EngineInterface, Register } from 'claude-code'
 const VAULT = '/home/dani/ob_mint'
 const TOOL = 'mcp__flujo-work__cerrar_fase' as const
 const EDIT_TOOLS = ['Edit', 'Write', 'NotebookEdit'] as const
-// Siempre editables: el archivo del plan, las memorias y la bitácora local
-const ALWAYS_EDITABLE = [/\/\.claude\//, /\/sesiones\//]
+// Siempre editables: el archivo del plan, las memorias y la bitácora local (<repo>/sesiones/)
+const CLAUDE_DIR = /\/\.claude\//
 
 type State = {
   started: boolean
@@ -35,8 +35,9 @@ export function adviceFor(pct: number, s: State, idleMin: number): string | unde
   return undefined
 }
 
-export function isEditAllowed(path: string): boolean {
-  return ALWAYS_EDITABLE.some(r => r.test(path))
+/** `root` es la raíz del repo del archivo: solo su sesiones/ es bitácora, no un app/sesiones/ del código. */
+export function isEditAllowed(path: string, root: string): boolean {
+  return CLAUDE_DIR.test(path) || (root !== '' && path.startsWith(root.replace(/\/$/, '') + '/sesiones/'))
 }
 
 // `git` con sus opciones globales (-C <ruta>, -c k=v, --no-pager...) seguido del subcomando
@@ -83,6 +84,9 @@ const RULES = [
   '- No esquives los bloqueos editando archivos por Bash (sed -i, heredocs, redirecciones).',
 ].join('\n')
 
+const SIN_PLAN =
+  'flujo-work: todavía no hay un plan aprobado. Entrá en modo plan (EnterPlanMode), investigá y presentá el plan por fases con ExitPlanMode. Si Dani ya lo aprobó a mano, que corra /plan-ok.'
+
 // --- estado por sesión en $.store ----------------------------------------
 
 async function sessionKey($: EngineInterface): Promise<string> {
@@ -109,6 +113,17 @@ async function sh($: EngineInterface, argv: string[], cwd?: string): Promise<str
 
 async function repoRoot($: EngineInterface): Promise<string> {
   return (await sh($, ['git', 'rev-parse', '--show-toplevel'])) || (await $.session.cwd())
+}
+
+// Raíz del repo que contiene `path`; sube de carpeta mientras no exista (archivo nuevo en carpeta nueva)
+async function rootOf($: EngineInterface, path: string): Promise<string> {
+  let dir = path.slice(0, path.lastIndexOf('/')) || '/'
+  for (let i = 0; i < 6 && dir.length > 1; i++) {
+    const root = await sh($, ['git', '-C', dir, 'rev-parse', '--show-toplevel'])
+    if (root) return root
+    dir = dir.slice(0, dir.lastIndexOf('/')) || '/'
+  }
+  return ''
 }
 
 async function buildProtocol($: EngineInterface): Promise<string> {
@@ -208,11 +223,8 @@ export const register: Register = on => {
   on('tool.call', { tool: EDIT_TOOLS }, async ($, e, next) => {
     const s = await load($)
     const path = String((e as unknown as Record<string, unknown>).file_path ?? (e as unknown as Record<string, unknown>).notebook_path ?? '')
-    if (s.disabled || isEditAllowed(path)) return next(e)
-    if (!s.planApproved) {
-      return { deny: 'flujo-work: todavía no hay un plan aprobado. Entrá en modo plan (EnterPlanMode), investigá y presentá el plan por fases con ExitPlanMode. Si Dani ya lo aprobó a mano, que corra /plan-ok.' }
-    }
-    return next(e)
+    if (s.disabled || s.planApproved || isEditAllowed(path, await rootOf($, path))) return next(e)
+    return { deny: SIN_PLAN }
   })
 
   // Co-Authored-By se rechaza siempre; el push, mientras el protocolo esté encendido
