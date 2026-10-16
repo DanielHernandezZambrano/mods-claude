@@ -70,8 +70,11 @@ test('esPush y commitConCoautor reconocen el comando git', () => {
 })
 
 test('flujo completo: protocolo, plan, commit propio, sin push ni Co-Authored-By', async ($, on) => {
-  mock.clock(on, { now: 1_000_000 })
+  const reloj = mock.clock(on, { now: 1_000_000 })
   mock.store(on)
+  // `git log -1 --format=%h%n%ct` y `git status --porcelain` del repo
+  let commit = ''
+  let sucio = ''
   on('session.start', (_$, e) => ({ cwd: e.cwd }))
   on('session.id', () => ({ value: 's1' }))
   on('session.cwd', () => ({ value: '/home/dani/work/control_devo' }))
@@ -81,6 +84,8 @@ test('flujo completo: protocolo, plan, commit propio, sin push ni Co-Authored-By
       : argv.includes('sesiones') ? 'sesiones/2026-10-02.md'
       : argv.includes('Proyectos') ? '/home/dani/ob_mint/Proyectos/Devos_App.md'
       : argv.includes('--get-regexp') ? 'alias.p push\nalias.st status'
+      : argv.includes(' log -1') ? commit
+      : argv.includes('--porcelain') ? sucio
       : ''
     return { value: { exitCode: 0, stdout: out, stderr: '', isStdoutTruncated: false, isStderrTruncated: false } }
   })
@@ -133,10 +138,21 @@ test('flujo completo: protocolo, plan, commit propio, sin push ni Co-Authored-By
   expect(await deny({ tool: 'Bash', command: 'gh pr create --fill' })).toMatch(/los hace Dani/)
   expect(await deny({ tool: 'Bash', command: 'git st' })).toBe(undefined)
 
-  // cerrar_fase registra y no bloquea
-  const closed = await $.tool.call({ tool: 'mcp__flujo-work__cerrar_fase', fase: 'F1', resumen: 'r' } as never)
-  expect(String((closed as { result?: unknown }).result)).toMatch(/F1 registrada/)
+  // cerrar_fase pide un commit posterior al cierre anterior (la sesión arrancó en t=1000 s)
+  const cerrar = (input: Record<string, string>) => $.tool.call({ tool: 'mcp__flujo-work__cerrar_fase', resumen: 'r', ...input } as never) as Promise<{ deny?: string; result?: unknown }>
+  await reloj.advance(10_000)
+  commit = 'abc1234\n999'
+  expect((await cerrar({ fase: 'F1' })).deny).toMatch(/F1 sin cerrar: no veo un commit nuevo en \/home\/dani\/work\/control_devo/)
+  commit = 'abc1234\n1001'
+  sucio = ' M app/x.py'
+  expect(String((await cerrar({ fase: 'F1' })).result)).toMatch(/F1 registrada \(commit abc1234; ojo: quedaron cambios sin commitear/)
   expect(await deny({ tool: 'Write', file_path: '/home/dani/work/control_devo/app/y.py', content: '' })).toBe(undefined)
+  // el mismo commit no cierra la fase siguiente; sin_commit sí, con su motivo
+  sucio = ''
+  expect((await cerrar({ fase: 'F2' })).deny).toMatch(/F2 sin cerrar/)
+  expect(String((await cerrar({ fase: 'F2', sin_commit: 'el mod no tiene git' })).result)).toMatch(/F2 registrada \(sin commit: el mod no tiene git\)/)
+  commit = 'def5678\n1020'
+  expect(String((await cerrar({ fase: 'F3', repo: '/home/dani/work/otro' })).result)).toMatch(/F3 registrada \(commit def5678\)/)
 
   // Con /sin-protocolo el push pasa, el Co-Authored-By sigue rechazado
   await $.command.run({ command: 'sin-protocolo' })

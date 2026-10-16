@@ -19,9 +19,11 @@ type State = {
   planApproved: boolean
   // Fase recién commiteada, para el consejo de /clear
   justCommitted: string | null
+  // Cuándo se cerró la fase anterior (o arrancó la sesión): cerrar_fase pide un commit posterior
+  ultimoCierre: number
 }
 
-const FRESH: State = { started: false, disabled: false, planApproved: false, justCommitted: null }
+const FRESH: State = { started: false, disabled: false, planApproved: false, justCommitted: null, ultimoCierre: 0 }
 
 // --- helpers puros -------------------------------------------------------
 
@@ -113,7 +115,7 @@ function protocolText(root: string, bitacoras: string[], notas: string[], diario
 
 const RULES = [
   'Flujo de trabajo de Dani (mod flujo-work):',
-  '- Trabajá por fases según el plan aprobado. Al terminar una fase: validala (tests y chequeos), actualizá la bitácora sesiones/AAAA-MM-DD.md si el repo la tiene, commiteala vos y llamá a ' + TOOL + '.',
+  '- Trabajá por fases según el plan aprobado. Al terminar una fase: validala (tests y chequeos), actualizá la bitácora sesiones/AAAA-MM-DD.md si el repo la tiene, commiteala vos y llamá a ' + TOOL + ' (verifica el commit; si la fase no lleva commit, pasale sin_commit con el motivo, y repo si commiteaste en otro repo).',
   '- git add: solo archivos tuyos, tomados de `git status --short`.',
   '- git commit: con DOS -m, en español. El primero es el título `tipo(scope): qué cambia` y el segundo la descripción completa: qué, por qué, el incidente o caso que lo motivó y cómo se verificó. Ejemplo:',
   '  git commit -m "fix(export): el CSV de pedidos respeta el filtro de fechas activo" -m "El botón exportar armaba el CSV con todos los pedidos y no con los filtrados, así que el reporte semanal salía con el año entero. Pasó con el reporte del 06/10. Ahora el export recibe el mismo rango que la tabla; lo verifiqué exportando una semana y comparando el total de filas."',
@@ -173,6 +175,21 @@ async function buildProtocol($: EngineInterface): Promise<string> {
   return protocolText(root, bitacoras, notas, diario)
 }
 
+type Cierre = { ok: true; nota?: string } | { ok: false; motivo: string }
+
+/** ¿Hay un commit en `repo` posterior al cierre anterior? `sin_commit` lo exime con un motivo. */
+async function verificarCierre($: EngineInterface, repo: string, desde: number, sinCommit?: string): Promise<Cierre> {
+  if (sinCommit) return { ok: true, nota: 'sin commit: ' + sinCommit }
+  const root = await sh($, ['git', '-C', repo, 'rev-parse', '--show-toplevel'])
+  if (!root) return { ok: true, nota: repo + ' no es un repo git, no se verificó el commit' }
+  const [sha, ct] = (await sh($, ['git', '-C', root, 'log', '-1', '--format=%h%n%ct'])).split('\n')
+  if (!sha || Number(ct) * 1000 < desde) {
+    return { ok: false, motivo: 'no veo un commit nuevo en ' + root + ' desde la fase anterior. Commiteá la fase, o pasá sin_commit con el motivo si no lleva commit.' }
+  }
+  const sucio = await sh($, ['git', '-C', root, 'status', '--porcelain', '--untracked-files=no'])
+  return { ok: true, nota: 'commit ' + sha + (sucio ? '; ojo: quedaron cambios sin commitear en ' + root : '') }
+}
+
 // Alias de git que pushean, leídos al arrancar la sesión
 let aliasesPush: string[] = []
 
@@ -200,12 +217,14 @@ export const register: Register = on => {
     await $.tool.register({
       name: 'cerrar_fase',
       description:
-        'Registra el cierre de una fase del plan, después de validarla, actualizar la bitácora y commitearla (sin Co-Authored-By). No bloquea: seguí con la fase siguiente.',
+        'Registra el cierre de una fase del plan, después de validarla, actualizar la bitácora y commitearla (sin Co-Authored-By). Verifica que el repo tenga un commit posterior al cierre anterior; si no, rechaza el cierre. Después seguí con la fase siguiente.',
       inputSchema: {
         type: 'object',
         properties: {
           fase: { type: 'string', description: 'Número o nombre corto de la fase, como "F2"' },
           resumen: { type: 'string', description: 'Qué se hizo, cómo se validó y el título del commit, en una o dos líneas' },
+          repo: { type: 'string', description: 'Ruta absoluta del repo donde se commiteó, si no es el de la sesión' },
+          sin_commit: { type: 'string', description: 'Solo si la fase no lleva commit (por ejemplo, el cambio está fuera de git): el motivo' },
         },
         required: ['fase', 'resumen'],
       },
@@ -219,13 +238,16 @@ export const register: Register = on => {
     }
     aliasesPush = aliasesDePush(await sh($, ['git', 'config', '--get-regexp', '^alias\\.']))
     lastActivity = await $.clock.now()
+    const s = await load($)
+    if (!s.ultimoCierre) await save($, { ...s, ultimoCierre: lastActivity })
     $.clock.every(60000, () => void refreshAdvice($))
     return started
   })
 
   // /clear arranca de cero: vuelve a correr el protocolo
   on('classic.SessionStart', { source: ['clear'] }, async ($, e, next) => {
-    await save($, FRESH)
+    // conserva ultimoCierre: un commit hecho antes del /clear sigue valiendo para cerrar la fase
+    await save($, { ...FRESH, ultimoCierre: (await load($)).ultimoCierre || (await $.clock.now()) })
     return next(e)
   })
 
@@ -294,11 +316,16 @@ export const register: Register = on => {
   })
 
   on('tool.call', { tool: TOOL }, async ($, e) => {
-    const input = e as unknown as { fase: string; resumen: string }
-    await save($, { ...(await load($)), justCommitted: input.fase })
+    const input = e as unknown as { fase: string; resumen: string; repo?: string; sin_commit?: string }
+    const s = await load($)
+    const cwd = await $.session.cwd()
+    const repo = !input.repo ? await repoRoot($) : input.repo.startsWith('/') ? input.repo : cwd + '/' + input.repo
+    const cierre = await verificarCierre($, repo, s.ultimoCierre, input.sin_commit)
+    if (!cierre.ok) return { deny: 'flujo-work: fase ' + input.fase + ' sin cerrar: ' + cierre.motivo }
+    await save($, { ...s, justCommitted: input.fase, ultimoCierre: await $.clock.now() })
     $.ui.toast('✓ Fase ' + input.fase + ' cerrada: ' + input.resumen, { timeoutMs: 8000 })
     await refreshAdvice($)
-    return { result: 'Fase ' + input.fase + ' registrada. Seguí con la fase siguiente del plan.' }
+    return { result: 'Fase ' + input.fase + ' registrada (' + cierre.nota + '). Seguí con la fase siguiente del plan.' }
   })
 
   on('command.run', { command: ['sin-protocolo', 'protocolo', 'plan-ok'] }, async ($, e) => {
