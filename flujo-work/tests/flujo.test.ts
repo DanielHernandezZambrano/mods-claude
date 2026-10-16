@@ -80,6 +80,11 @@ test('flujo completo: protocolo, plan, commit propio, sin push ni Co-Authored-By
   expect(await deny({ tool: 'Write', file_path: '/home/dani/work/control_devo/app/sesiones/m.py', content: '' })).toMatch(/plan aprobado/)
   await $.tool.call({ tool: 'ExitPlanMode' } as never)
   expect(await deny(edit)).toBe(undefined)
+  // Volver a modo plan pide un plan nuevo
+  await $.tool.call({ tool: 'EnterPlanMode' } as never)
+  expect(await deny(edit)).toMatch(/plan aprobado/)
+  await $.tool.call({ tool: 'ExitPlanMode' } as never)
+  expect(await deny(edit)).toBe(undefined)
 
   // Claude commitea y mergea; Co-Authored-By y push, no
   expect(await deny({ tool: 'Bash', command: 'git add x && git commit -m "fix(x): t" -m "d"' })).toBe(undefined)

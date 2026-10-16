@@ -213,12 +213,15 @@ export const register: Register = on => {
     return next(e)
   })
 
-  // El plan queda aprobado cuando ExitPlanMode vuelve sin error
-  on('tool.call', { tool: 'ExitPlanMode' }, async ($, e, next) => {
-    const r = await next(e)
-    if (!r.deny && !r.isError) await save($, { ...(await load($)), planApproved: true })
-    return r
-  })
+  // El plan queda aprobado cuando ExitPlanMode vuelve sin error, y se cae al volver a modo plan
+  // (un pedido nuevo en la misma sesión necesita su propio plan)
+  for (const [tool, planApproved] of [['ExitPlanMode', true], ['EnterPlanMode', false]] as const) {
+    on('tool.call', { tool }, async ($, e, next) => {
+      const r = await next(e)
+      if (!r.deny && !r.isError) await save($, { ...(await load($)), planApproved })
+      return r
+    })
+  }
 
   on('tool.call', { tool: EDIT_TOOLS }, async ($, e, next) => {
     const s = await load($)
