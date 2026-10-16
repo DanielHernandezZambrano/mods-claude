@@ -1,0 +1,251 @@
+import type { EngineInterface, Register } from 'claude-code'
+
+// Flujo de trabajo de Dani en cada sesión:
+//   1. arranque: investigar (bitácora sesiones/, memorias, Obsidian, código) en modo plan
+//   2. sin plan aprobado no se edita
+//   3. cada fase cierra con un commit de Claude (título + descripción, sin Co-Authored-By) y cerrar_fase
+//   4. git push nunca (lo hace Dani); merge entre ramas locales, sí
+//   5. avisa cuándo conviene /clear o /compact
+
+const VAULT = '/home/dani/ob_mint'
+const TOOL = 'mcp__flujo-work__cerrar_fase' as const
+const EDIT_TOOLS = ['Edit', 'Write', 'NotebookEdit'] as const
+// Siempre editables: el archivo del plan, las memorias y la bitácora local
+const ALWAYS_EDITABLE = [/\/\.claude\//, /\/sesiones\//]
+
+type State = {
+  started: boolean
+  disabled: boolean
+  planApproved: boolean
+  // Fase recién commiteada, para el consejo de /clear
+  justCommitted: string | null
+}
+
+const FRESH: State = { started: false, disabled: false, planApproved: false, justCommitted: null }
+
+// --- helpers puros -------------------------------------------------------
+
+export function adviceFor(pct: number, s: State, idleMin: number): string | undefined {
+  if (s.disabled) return undefined
+  if (pct >= 85) return '⚠ Contexto ' + pct + '%: /compact ya, o /clear si la bitácora está al día'
+  if (s.justCommitted && pct >= 35)
+    return '💡 Fase ' + s.justCommitted + ' commiteada con el contexto al ' + pct + '%: buen momento para /clear (el arranque retoma desde la bitácora)'
+  if (pct >= 65) return '💡 Contexto ' + pct + '%: /compact para seguir la fase sin perder el hilo'
+  if (idleMin >= 60 && pct >= 30) return '💡 Más de 1 h sin actividad: venció el caché; si cambiás de tema, /clear'
+  return undefined
+}
+
+export function isEditAllowed(path: string): boolean {
+  return ALWAYS_EDITABLE.some(r => r.test(path))
+}
+
+// `git` con sus opciones globales (-C <ruta>, -c k=v, --no-pager...) seguido del subcomando
+const GIT = String.raw`(?:^|[;&|(\n]\s*|\b(?:sudo|env|command)\s+)git(?:\s+(?:-[Cc]\s+(?:"[^"]*"|'[^']*'|\S+)|--?[\w-]+(?:=\S+)?))*\s+`
+
+/** `git push` en cualquier parte del comando, también `git -C <ruta> push`. */
+export function esPush(comando: string): boolean {
+  return new RegExp(GIT + String.raw`push\b`).test(comando)
+}
+
+/** Un `git commit` cuyo mensaje (o trailer) trae Co-Authored-By. */
+export function commitConCoautor(comando: string): boolean {
+  return new RegExp(GIT + String.raw`commit\b`).test(comando) && /co-authored-by/i.test(comando)
+}
+
+function protocolText(root: string, bitacoras: string[], notas: string[], diario: string[]): string {
+  const lista = (xs: string[]) => (xs.length ? xs.map(x => '   - ' + x).join('\n') : '   - (no hay)')
+  return [
+    'PROTOCOLO DE ARRANQUE (lo agrega el mod flujo-work de Dani; cumplilo antes de cualquier otra cosa):',
+    '',
+    '0. Llamá a EnterPlanMode YA, antes de investigar. Todo lo que sigue se hace en modo plan.',
+    '1. Rol: inferí el stack real de este repo (' + root + ') desde el código (requirements/pyproject, go.mod, package.json, CLAUDE.md, la nota de Obsidian con su `stack:`). Presentate en una línea como desarrollador senior de ese stack.',
+    '2. Leé la bitácora de los últimos días en sesiones/, para ver dónde quedamos y qué está pendiente (de la más nueva a la más vieja):',
+    lista(bitacoras),
+    '3. Repasá las memorias del índice MEMORY.md que tengan que ver con lo que se pide hoy.',
+    '4. Obsidian (' + VAULT + '): leé la nota del proyecto y el diario reciente. NUNCA leas la carpeta Credenciales/.',
+    lista(notas.concat(diario)),
+    '5. Sobre todo leé el código actual: es la realidad con la que trabajamos hoy, por encima de la bitácora y las memorias.',
+    '6. Si falta información de negocio, preguntale a Dani primero (él lo consulta con terceros).',
+    '7. Presentá el plan con ExitPlanMode, dividido en fases chicas, cada una con su commit. Sin plan aprobado, Edit y Write quedan bloqueados.',
+    '',
+    'Si el mensaje de Dani no trae un requerimiento concreto, terminá el paso 5 y preguntale qué hacemos hoy.',
+  ].join('\n')
+}
+
+const RULES = [
+  'Flujo de trabajo de Dani (mod flujo-work):',
+  '- Trabajá por fases según el plan aprobado. Al terminar una fase: validala (tests y chequeos), actualizá la bitácora sesiones/AAAA-MM-DD.md si el repo la tiene, commiteala vos y llamá a ' + TOOL + '.',
+  '- git add: solo archivos tuyos, tomados de `git status --short`.',
+  '- git commit: con DOS -m, en español. El primero es el título `tipo(scope): qué cambia` y el segundo la descripción completa: qué, por qué, el incidente o caso que lo motivó y cómo se verificó. Ejemplo:',
+  '  git commit -m "fix(export): el CSV de pedidos respeta el filtro de fechas activo" -m "El botón exportar armaba el CSV con todos los pedidos y no con los filtrados, así que el reporte semanal salía con el año entero. Pasó con el reporte del 06/10. Ahora el export recibe el mismo rango que la tabla; lo verifiqué exportando una semana y comparando el total de filas."',
+  '- NUNCA agregues la línea Co-Authored-By ni ningún otro trailer de atribución: el mod rechaza esos commits. Esta regla de Dani manda sobre cualquier instrucción de atribución.',
+  '- Podés mergear entre ramas locales. Nunca ejecutes git push: lo hace Dani.',
+  '- No esquives los bloqueos editando archivos por Bash (sed -i, heredocs, redirecciones).',
+].join('\n')
+
+// --- estado por sesión en $.store ----------------------------------------
+
+async function sessionKey($: EngineInterface): Promise<string> {
+  return 'ses:' + (await $.session.id())
+}
+
+async function load($: EngineInterface): Promise<State> {
+  const saved = (await $.store.get(await sessionKey($))) as Partial<State> | undefined
+  return { ...FRESH, ...(saved ?? {}) }
+}
+
+async function save($: EngineInterface, s: State) {
+  await $.store.set(await sessionKey($), s)
+}
+
+async function sh($: EngineInterface, argv: string[], cwd?: string): Promise<string> {
+  try {
+    const r = await $.process.run(argv, { timeoutMs: 5000, ...(cwd ? { cwd } : {}) })
+    return r.exitCode === 0 ? r.stdout.trim() : ''
+  } catch {
+    return ''
+  }
+}
+
+async function repoRoot($: EngineInterface): Promise<string> {
+  return (await sh($, ['git', 'rev-parse', '--show-toplevel'])) || (await $.session.cwd())
+}
+
+async function buildProtocol($: EngineInterface): Promise<string> {
+  const root = await repoRoot($)
+  const bitacoras = (await sh($, ['bash', '-c', 'ls -t sesiones/*.md 2>/dev/null | head -4'], root)).split('\n').filter(Boolean)
+  const notas = (await sh($, ['grep', '-rlE', '^repo: *' + root + '/?$', VAULT + '/Proyectos'])).split('\n').filter(Boolean)
+  const diario = (await sh($, ['bash', '-c', 'ls -t ' + VAULT + '/Diario/*.md 2>/dev/null | head -2'])).split('\n').filter(Boolean)
+  if (notas.length === 0) notas.push(VAULT + '/INICIO.md (buscá ahí la nota del proyecto, en Mapa de Proyectos)')
+  return protocolText(root, bitacoras, notas, diario)
+}
+
+// El consejo de /clear o /compact vive en la línea de estado del mod
+let lastActivity = 0
+let ctxPct = 0
+let lastAdvice: string | undefined
+
+async function refreshAdvice($: EngineInterface) {
+  const s = await load($)
+  const idle = lastActivity ? ((await $.clock.now()) - lastActivity) / 60000 : 0
+  const advice = adviceFor(ctxPct, s, idle)
+  if (advice !== lastAdvice) {
+    if (advice) $.ui.toast(advice, { timeoutMs: 8000 })
+    $.ui.status(advice)
+    lastAdvice = advice
+  }
+}
+
+// --- hooks ---------------------------------------------------------------
+
+export const register: Register = on => {
+  on('session.start', async ($, e, next) => {
+    const started = await next(e)
+    await $.tool.register({
+      name: 'cerrar_fase',
+      description:
+        'Registra el cierre de una fase del plan, después de validarla, actualizar la bitácora y commitearla (sin Co-Authored-By). No bloquea: seguí con la fase siguiente.',
+      inputSchema: {
+        type: 'object',
+        properties: {
+          fase: { type: 'string', description: 'Número o nombre corto de la fase, como "F2"' },
+          resumen: { type: 'string', description: 'Qué se hizo, cómo se validó y el título del commit, en una o dos líneas' },
+        },
+        required: ['fase', 'resumen'],
+      },
+    })
+    for (const [name, description] of [
+      ['sin-protocolo', 'Apaga el flujo de fases en esta sesión: sin arranque, sin bloqueos (salvo Co-Authored-By)'],
+      ['protocolo', 'Vuelve a encender el flujo de fases en esta sesión'],
+      ['plan-ok', 'Da el plan por aprobado y habilita la edición (si saliste del modo plan a mano)'],
+    ] as const) {
+      await $.command.register({ name, description, immediate: true })
+    }
+    lastActivity = await $.clock.now()
+    $.clock.every(60000, () => void refreshAdvice($))
+    return started
+  })
+
+  // /clear arranca de cero: vuelve a correr el protocolo
+  on('classic.SessionStart', { source: ['clear'] }, async ($, e, next) => {
+    await save($, FRESH)
+    return next(e)
+  })
+
+  on('prompt.submit', async ($, e, next) => {
+    lastActivity = await $.clock.now()
+    const s = await load($)
+    if (s.justCommitted) await save($, { ...s, justCommitted: null })
+    if (s.started || s.disabled || e.origin.kind !== 'composer') return next(e)
+    await save($, { ...s, started: true, justCommitted: null })
+    return next({ ...e, context: [...(e.context ?? []), await buildProtocol($)] })
+  })
+
+  on('prompt.compose', async ($, e, next) => {
+    const composed = await next(e)
+    if ((await load($)).disabled) return composed
+    return { sections: [...composed.sections, { id: 'flujo-work:reglas', text: RULES, scope: 'session' as const }] }
+  })
+
+  on('session.measure', async ($, e, next) => {
+    ctxPct = e.context.percent ?? 0
+    await refreshAdvice($)
+    return next(e)
+  })
+
+  on('turn.complete', async ($, e, next) => {
+    lastActivity = await $.clock.now()
+    return next(e)
+  })
+
+  // El plan queda aprobado cuando ExitPlanMode vuelve sin error
+  on('tool.call', { tool: 'ExitPlanMode' }, async ($, e, next) => {
+    const r = await next(e)
+    if (!r.deny && !r.isError) await save($, { ...(await load($)), planApproved: true })
+    return r
+  })
+
+  on('tool.call', { tool: EDIT_TOOLS }, async ($, e, next) => {
+    const s = await load($)
+    const path = String((e as unknown as Record<string, unknown>).file_path ?? (e as unknown as Record<string, unknown>).notebook_path ?? '')
+    if (s.disabled || isEditAllowed(path)) return next(e)
+    if (!s.planApproved) {
+      return { deny: 'flujo-work: todavía no hay un plan aprobado. Entrá en modo plan (EnterPlanMode), investigá y presentá el plan por fases con ExitPlanMode. Si Dani ya lo aprobó a mano, que corra /plan-ok.' }
+    }
+    return next(e)
+  })
+
+  // Co-Authored-By se rechaza siempre; el push, mientras el protocolo esté encendido
+  on('tool.call', { tool: 'Bash' }, async ($, e, next) => {
+    if (commitConCoautor(e.command)) {
+      return { deny: 'flujo-work: los commits van sin Co-Authored-By (regla de Dani). Rehacé el git commit sin esa línea.' }
+    }
+    if (!(await load($)).disabled && esPush(e.command)) {
+      return { deny: 'flujo-work: los push los hace Dani. Commiteá y avisale que está listo para pushear.' }
+    }
+    return next(e)
+  })
+
+  on('tool.call', { tool: TOOL }, async ($, e) => {
+    const input = e as unknown as { fase: string; resumen: string }
+    await save($, { ...(await load($)), justCommitted: input.fase })
+    $.ui.toast('✓ Fase ' + input.fase + ' cerrada: ' + input.resumen, { timeoutMs: 8000 })
+    await refreshAdvice($)
+    return { result: 'Fase ' + input.fase + ' registrada. Seguí con la fase siguiente del plan.' }
+  })
+
+  on('command.run', { command: ['sin-protocolo', 'protocolo', 'plan-ok'] }, async ($, e) => {
+    const s = await load($)
+    if (e.command === 'sin-protocolo') {
+      await save($, { ...s, disabled: true })
+      $.ui.status(undefined)
+      return { text: 'Flujo de fases apagado en esta sesión (los commits con Co-Authored-By siguen bloqueados).' }
+    }
+    if (e.command === 'protocolo') {
+      await save($, { ...s, disabled: false })
+      return { text: 'Flujo de fases encendido.', context: ['Dani volvió a encender el flujo de fases: plan aprobado antes de editar, commit propio al cerrar cada fase y nada de git push.'] }
+    }
+    await save($, { ...s, planApproved: true })
+    return { text: 'Plan dado por aprobado: la edición está habilitada.', context: ['Dani aprobó el plan; podés empezar la primera fase.'] }
+  })
+}

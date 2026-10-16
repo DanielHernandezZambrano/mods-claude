@@ -1,0 +1,90 @@
+import { expect, mock, test } from 'claude-code/testing'
+import { adviceFor, commitConCoautor, esPush, isEditAllowed } from '../hooks/register.ts'
+
+const BASE = { started: true, disabled: false, planApproved: true, justCommitted: null }
+
+test('adviceFor elige entre /compact y /clear', () => {
+  expect(adviceFor(20, BASE, 0)).toBe(undefined)
+  expect(adviceFor(70, BASE, 0)).toMatch(/\/compact/)
+  expect(adviceFor(40, { ...BASE, justCommitted: 'F2' }, 0)).toMatch(/F2 commiteada.*\/clear/)
+  expect(adviceFor(90, BASE, 0)).toMatch(/⚠/)
+  expect(adviceFor(40, BASE, 90)).toMatch(/caché/)
+  expect(adviceFor(90, { ...BASE, disabled: true }, 0)).toBe(undefined)
+})
+
+test('plan, memorias y bitácora siempre editables', () => {
+  expect(isEditAllowed('/home/dani/.claude/plans/x.md')).toBe(true)
+  expect(isEditAllowed('/home/dani/work/control_devo/sesiones/2026-10-05.md')).toBe(true)
+  expect(isEditAllowed('/home/dani/work/control_devo/app/main.py')).toBe(false)
+})
+
+test('esPush y commitConCoautor reconocen el comando git', () => {
+  expect(esPush('git push')).toBe(true)
+  expect(esPush('git add a && git push origin main')).toBe(true)
+  expect(esPush('git -C ../wt push origin main')).toBe(true)
+  expect(esPush('git -c core.x=y --no-pager push -f')).toBe(true)
+  expect(esPush('git commit -m "no push todavía"')).toBe(false)
+  expect(esPush('git merge feature')).toBe(false)
+  expect(esPush('git stash push -m x')).toBe(false)
+  expect(commitConCoautor('git commit -m "t" -m "d\n\nCo-Authored-By: X <x@y>"')).toBe(true)
+  expect(commitConCoautor('git commit -m t --trailer "co-authored-by: X <x@y>"')).toBe(true)
+  expect(commitConCoautor('git -C ../wt commit -F - <<EOF\nt\n\nCo-authored-by: X\nEOF')).toBe(true)
+  expect(commitConCoautor('git commit -m "t" -m "d"')).toBe(false)
+  expect(commitConCoautor('grep -ri co-authored-by .')).toBe(false)
+})
+
+test('flujo completo: protocolo, plan, commit propio, sin push ni Co-Authored-By', async ($, on) => {
+  mock.clock(on, { now: 1_000_000 })
+  mock.store(on)
+  on('session.start', (_$, e) => ({ cwd: e.cwd }))
+  on('session.id', () => ({ value: 's1' }))
+  on('session.cwd', () => ({ value: '/home/dani/work/control_devo' }))
+  on('process.run', (_$, e) => {
+    const argv = (e as unknown as { argv: string[] }).argv.join(' ')
+    const out = argv.includes('show-toplevel') ? '/home/dani/work/control_devo'
+      : argv.includes('sesiones') ? 'sesiones/2026-10-02.md'
+      : argv.includes('Proyectos') ? '/home/dani/ob_mint/Proyectos/Devos_App.md'
+      : ''
+    return { value: { exitCode: 0, stdout: out, stderr: '', isStdoutTruncated: false, isStderrTruncated: false } }
+  })
+  on('tool.register', () => ({ value: undefined }) as never)
+  on('command.register', () => ({ value: undefined }) as never)
+  on('prompt.submit', (_$, e) => ({ text: e.text, context: e.context }))
+  on('command.run', () => ({ text: 'x' }))
+  on('tool.call', () => ({ result: 'ok' }))
+  await $.session.start({ cwd: '/home/dani/work/control_devo', surface: 'terminal', isInteractive: true })
+  const deny = async (input: unknown) => ((await $.tool.call(input as never)) as { deny?: string }).deny
+
+  // El primer mensaje lleva el protocolo con la bitácora y la nota de Obsidian
+  const first = await $.prompt.submit({ text: 'buen día', wait: false, origin: { kind: 'composer' } } as never)
+  const ctx = (first as { context?: string[] }).context?.join('\n') ?? ''
+  expect(ctx).toMatch(/EnterPlanMode/)
+  expect(ctx).toMatch(/sesiones\/2026-10-02\.md/)
+  expect(ctx).toMatch(/Devos_App\.md/)
+  expect(ctx).toMatch(/NUNCA leas la carpeta Credenciales/)
+  // El segundo, no
+  const second = await $.prompt.submit({ text: 'otra cosa', wait: false, origin: { kind: 'composer' } } as never)
+  expect((second as { context?: string[] }).context ?? []).toEqual([])
+
+  // Sin plan aprobado, no se edita código
+  const edit = { tool: 'Edit', file_path: '/home/dani/work/control_devo/app/x.py', old_string: 'a', new_string: 'b' }
+  expect(await deny(edit)).toMatch(/plan aprobado/)
+  await $.tool.call({ tool: 'ExitPlanMode' } as never)
+  expect(await deny(edit)).toBe(undefined)
+
+  // Claude commitea y mergea; Co-Authored-By y push, no
+  expect(await deny({ tool: 'Bash', command: 'git add x && git commit -m "fix(x): t" -m "d"' })).toBe(undefined)
+  expect(await deny({ tool: 'Bash', command: 'git merge feature' })).toBe(undefined)
+  expect(await deny({ tool: 'Bash', command: 'git commit -m "t" -m "d\n\nCo-Authored-By: Claude <noreply@anthropic.com>"' })).toMatch(/sin Co-Authored-By/)
+  expect(await deny({ tool: 'Bash', command: 'git -C ../wt push origin main' })).toMatch(/los push los hace Dani/)
+
+  // cerrar_fase registra y no bloquea
+  const closed = await $.tool.call({ tool: 'mcp__flujo-work__cerrar_fase', fase: 'F1', resumen: 'r' } as never)
+  expect(String((closed as { result?: unknown }).result)).toMatch(/F1 registrada/)
+  expect(await deny({ tool: 'Write', file_path: '/home/dani/work/control_devo/app/y.py', content: '' })).toBe(undefined)
+
+  // Con /sin-protocolo el push pasa, el Co-Authored-By sigue rechazado
+  await $.command.run({ command: 'sin-protocolo' })
+  expect(await deny({ tool: 'Bash', command: 'git push' })).toBe(undefined)
+  expect(await deny({ tool: 'Bash', command: 'git commit -m t -m "Co-authored-by: X"' })).toMatch(/sin Co-Authored-By/)
+})
