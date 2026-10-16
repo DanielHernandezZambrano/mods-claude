@@ -1,5 +1,5 @@
 import { expect, mock, test } from 'claude-code/testing'
-import { adviceFor, commitConCoautor, escriturasBash, esPush, isEditAllowed } from '../hooks/register.ts'
+import { adviceFor, aliasesDePush, commitConCoautor, escriturasBash, esPush, isEditAllowed } from '../hooks/register.ts'
 
 const BASE = { started: true, disabled: false, planApproved: true, justCommitted: null }
 
@@ -48,6 +48,20 @@ test('esPush y commitConCoautor reconocen el comando git', () => {
   expect(esPush('git commit -m "no push todavía"')).toBe(false)
   expect(esPush('git merge feature')).toBe(false)
   expect(esPush('git stash push -m x')).toBe(false)
+  // alias de git que pushean
+  expect(aliasesDePush('alias.p push\nalias.st status\nalias.sube !git add -A && git push origin HEAD')).toEqual(['p', 'sube'])
+  expect(esPush('git p', ['p'])).toBe(true)
+  expect(esPush('git -C x sube', ['p', 'sube'])).toBe(true)
+  expect(esPush('git pull', ['p'])).toBe(false)
+  expect(esPush('git p', [])).toBe(false)
+  // gh que escribe en el remoto
+  expect(esPush('gh pr create --fill')).toBe(true)
+  expect(esPush('git add . && gh pr merge 12 --squash')).toBe(true)
+  expect(esPush('gh repo sync')).toBe(true)
+  expect(esPush('gh release create v1')).toBe(true)
+  expect(esPush('gh repo create mods --public --source . --push')).toBe(true)
+  expect(esPush('gh repo create mods --public')).toBe(false)
+  expect(esPush('gh pr view 12; gh api user; gh pr list')).toBe(false)
   expect(commitConCoautor('git commit -m "t" -m "d\n\nCo-Authored-By: X <x@y>"')).toBe(true)
   expect(commitConCoautor('git commit -m t --trailer "co-authored-by: X <x@y>"')).toBe(true)
   expect(commitConCoautor('git -C ../wt commit -F - <<EOF\nt\n\nCo-authored-by: X\nEOF')).toBe(true)
@@ -66,6 +80,7 @@ test('flujo completo: protocolo, plan, commit propio, sin push ni Co-Authored-By
     const out = argv.includes('show-toplevel') ? '/home/dani/work/control_devo'
       : argv.includes('sesiones') ? 'sesiones/2026-10-02.md'
       : argv.includes('Proyectos') ? '/home/dani/ob_mint/Proyectos/Devos_App.md'
+      : argv.includes('--get-regexp') ? 'alias.p push\nalias.st status'
       : ''
     return { value: { exitCode: 0, stdout: out, stderr: '', isStdoutTruncated: false, isStderrTruncated: false } }
   })
@@ -113,7 +128,10 @@ test('flujo completo: protocolo, plan, commit propio, sin push ni Co-Authored-By
   expect(await deny({ tool: 'Bash', command: 'git add x && git commit -m "fix(x): t" -m "d"' })).toBe(undefined)
   expect(await deny({ tool: 'Bash', command: 'git merge feature' })).toBe(undefined)
   expect(await deny({ tool: 'Bash', command: 'git commit -m "t" -m "d\n\nCo-Authored-By: Claude <noreply@anthropic.com>"' })).toMatch(/sin Co-Authored-By/)
-  expect(await deny({ tool: 'Bash', command: 'git -C ../wt push origin main' })).toMatch(/los push los hace Dani/)
+  expect(await deny({ tool: 'Bash', command: 'git -C ../wt push origin main' })).toMatch(/los push .* los hace Dani/)
+  expect(await deny({ tool: 'Bash', command: 'git p' })).toMatch(/los hace Dani/)
+  expect(await deny({ tool: 'Bash', command: 'gh pr create --fill' })).toMatch(/los hace Dani/)
+  expect(await deny({ tool: 'Bash', command: 'git st' })).toBe(undefined)
 
   // cerrar_fase registra y no bloquea
   const closed = await $.tool.call({ tool: 'mcp__flujo-work__cerrar_fase', fase: 'F1', resumen: 'r' } as never)

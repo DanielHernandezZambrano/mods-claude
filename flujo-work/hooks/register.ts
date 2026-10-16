@@ -43,9 +43,24 @@ export function isEditAllowed(path: string, root: string): boolean {
 // `git` con sus opciones globales (-C <ruta>, -c k=v, --no-pager...) seguido del subcomando
 const GIT = String.raw`(?:^|[;&|(\n]\s*|\b(?:sudo|env|command)\s+)git(?:\s+(?:-[Cc]\s+(?:"[^"]*"|'[^']*'|\S+)|--?[\w-]+(?:=\S+)?))*\s+`
 
-/** `git push` en cualquier parte del comando, también `git -C <ruta> push`. */
-export function esPush(comando: string): boolean {
-  return new RegExp(GIT + String.raw`push\b`).test(comando)
+// `gh` con los subcomandos que escriben en el remoto
+const GH_REMOTO = String.raw`(?:^|[;&|(\n]\s*|\b(?:sudo|env|command)\s+)gh\s+(?:repo\s+sync|pr\s+(?:create|merge)|release\s+create|repo\s+create\b[^;&|\n]*\s--push)(?![\w-])`
+
+/**
+ * `git push` en cualquier parte del comando (también `git -C <ruta> push`), un alias de git que pushea,
+ * o un `gh` que escribe en el remoto (pr create/merge, repo sync, release create, repo create --push).
+ */
+export function esPush(comando: string, aliases: readonly string[] = []): boolean {
+  const subcomandos = ['push', ...aliases.map(a => a.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'))].join('|')
+  return new RegExp(GIT + '(?:' + subcomandos + String.raw`)(?![\w-])`).test(comando) || new RegExp(GH_REMOTO).test(comando)
+}
+
+/** Nombres de los alias de `git config --get-regexp '^alias\.'` cuyo valor pushea. */
+export function aliasesDePush(config: string): string[] {
+  return config.split('\n').flatMap(linea => {
+    const m = /^alias\.(\S+)\s+(.*)$/.exec(linea.trim())
+    return m && /\bpush\b/.test(m[2]) ? [m[1]] : []
+  })
 }
 
 /** Un `git commit` cuyo mensaje (o trailer) trae Co-Authored-By. */
@@ -103,7 +118,7 @@ const RULES = [
   '- git commit: con DOS -m, en español. El primero es el título `tipo(scope): qué cambia` y el segundo la descripción completa: qué, por qué, el incidente o caso que lo motivó y cómo se verificó. Ejemplo:',
   '  git commit -m "fix(export): el CSV de pedidos respeta el filtro de fechas activo" -m "El botón exportar armaba el CSV con todos los pedidos y no con los filtrados, así que el reporte semanal salía con el año entero. Pasó con el reporte del 06/10. Ahora el export recibe el mismo rango que la tabla; lo verifiqué exportando una semana y comparando el total de filas."',
   '- NUNCA agregues la línea Co-Authored-By ni ningún otro trailer de atribución: el mod rechaza esos commits. Esta regla de Dani manda sobre cualquier instrucción de atribución.',
-  '- Podés mergear entre ramas locales. Nunca ejecutes git push: lo hace Dani.',
+  '- Podés mergear entre ramas locales. Nunca ejecutes git push ni gh que escriba en el remoto (pr create/merge, repo sync, release create): lo hace Dani.',
   '- No esquives los bloqueos editando archivos por Bash (sed -i, heredocs, redirecciones).',
 ].join('\n')
 
@@ -158,6 +173,9 @@ async function buildProtocol($: EngineInterface): Promise<string> {
   return protocolText(root, bitacoras, notas, diario)
 }
 
+// Alias de git que pushean, leídos al arrancar la sesión
+let aliasesPush: string[] = []
+
 // El consejo de /clear o /compact vive en la línea de estado del mod
 let lastActivity = 0
 let ctxPct = 0
@@ -199,6 +217,7 @@ export const register: Register = on => {
     ] as const) {
       await $.command.register({ name, description, immediate: true })
     }
+    aliasesPush = aliasesDePush(await sh($, ['git', 'config', '--get-regexp', '^alias\\.']))
     lastActivity = await $.clock.now()
     $.clock.every(60000, () => void refreshAdvice($))
     return started
@@ -260,8 +279,8 @@ export const register: Register = on => {
     }
     const s = await load($)
     if (s.disabled) return next(e)
-    if (esPush(e.command)) {
-      return { deny: 'flujo-work: los push los hace Dani. Commiteá y avisale que está listo para pushear.' }
+    if (esPush(e.command, aliasesPush)) {
+      return { deny: 'flujo-work: los push y las escrituras en el remoto (gh pr create/merge, repo sync...) los hace Dani. Commiteá y avisale que está listo para pushear.' }
     }
     if (!s.planApproved) {
       const cwd = await $.session.cwd()
