@@ -53,6 +53,29 @@ export function commitConCoautor(comando: string): boolean {
   return new RegExp(GIT + String.raw`commit\b`).test(comando) && /co-authored-by/i.test(comando)
 }
 
+const DESTINO = String.raw`[^\s;&|<>()]+`
+
+/**
+ * Archivos que un comando Bash escribiría: redirecciones (`>`, `>>`, `&>`), `tee`, `sed -i` / `perl -i`,
+ * `dd of=` y `truncate`. Best effort: no cubre cp, mv ni rm.
+ */
+export function escriturasBash(comando: string): string[] {
+  // Sin cuerpos de heredoc ni texto entre comillas: un `-m "a > b"` no escribe nada
+  const plano = comando
+    .replace(/<<-?\s*(['"]?)(\w+)\1([^\n]*)\n[\s\S]*?\n[ \t]*\2[ \t]*(?=\n|$)/g, '<<$2$3')
+    .replace(/"(?:[^"\\]|\\.)*"|'[^']*'/g, '""')
+  const destinos: string[] = []
+  for (const m of plano.matchAll(new RegExp(String.raw`(?:^|[^<>])[&\d]?>>?(?!&)\s*(` + DESTINO + ')', 'g'))) destinos.push(m[1])
+  for (const m of plano.matchAll(new RegExp(String.raw`\btee\s+(?:-\S+\s+)*(` + DESTINO + ')', 'g'))) destinos.push(m[1])
+  for (const m of plano.matchAll(new RegExp(String.raw`\bdd\b[^;&|\n]*\bof=(` + DESTINO + ')', 'g'))) destinos.push(m[1])
+  for (const segmento of plano.split(/[;&|\n]+/)) {
+    const t = segmento.trim().split(/\s+/).filter(x => x !== 'sudo')
+    const enLugar = (t[0] === 'sed' || t[0] === 'perl') && t.slice(1).some(x => /^-[^-]*i/.test(x) || x.startsWith('--in-place'))
+    if ((enLugar || t[0] === 'truncate') && t.length > 1) destinos.push(t[t.length - 1])
+  }
+  return destinos
+}
+
 function protocolText(root: string, bitacoras: string[], notas: string[], diario: string[]): string {
   const lista = (xs: string[]) => (xs.length ? xs.map(x => '   - ' + x).join('\n') : '   - (no hay)')
   return [
@@ -67,7 +90,7 @@ function protocolText(root: string, bitacoras: string[], notas: string[], diario
     lista(notas.concat(diario)),
     '5. Sobre todo leé el código actual: es la realidad con la que trabajamos hoy, por encima de la bitácora y las memorias.',
     '6. Si falta información de negocio, preguntale a Dani primero (él lo consulta con terceros).',
-    '7. Presentá el plan con ExitPlanMode, dividido en fases chicas, cada una con su commit. Sin plan aprobado, Edit y Write quedan bloqueados.',
+    '7. Presentá el plan con ExitPlanMode, dividido en fases chicas, cada una con su commit. Sin plan aprobado, Edit, Write y las escrituras por Bash quedan bloqueados.',
     '',
     'Si el mensaje de Dani no trae un requerimiento concreto, terminá el paso 5 y preguntale qué hacemos hoy.',
   ].join('\n')
@@ -230,13 +253,23 @@ export const register: Register = on => {
     return { deny: SIN_PLAN }
   })
 
-  // Co-Authored-By se rechaza siempre; el push, mientras el protocolo esté encendido
+  // Co-Authored-By se rechaza siempre; el push y, sin plan, las escrituras, mientras el protocolo esté encendido
   on('tool.call', { tool: 'Bash' }, async ($, e, next) => {
     if (commitConCoautor(e.command)) {
       return { deny: 'flujo-work: los commits van sin Co-Authored-By (regla de Dani). Rehacé el git commit sin esa línea.' }
     }
-    if (!(await load($)).disabled && esPush(e.command)) {
+    const s = await load($)
+    if (s.disabled) return next(e)
+    if (esPush(e.command)) {
       return { deny: 'flujo-work: los push los hace Dani. Commiteá y avisale que está listo para pushear.' }
+    }
+    if (!s.planApproved) {
+      const cwd = await $.session.cwd()
+      for (const destino of escriturasBash(e.command)) {
+        const abs = destino.startsWith('/') ? destino : cwd + '/' + destino
+        if (/^\/(?:tmp|dev)\//.test(abs) || isEditAllowed(abs, await rootOf($, abs))) continue
+        return { deny: SIN_PLAN + ' (Este comando escribe ' + destino + ' por Bash.)' }
+      }
     }
     return next(e)
   })

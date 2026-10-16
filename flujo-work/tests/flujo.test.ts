@@ -1,5 +1,5 @@
 import { expect, mock, test } from 'claude-code/testing'
-import { adviceFor, commitConCoautor, esPush, isEditAllowed } from '../hooks/register.ts'
+import { adviceFor, commitConCoautor, escriturasBash, esPush, isEditAllowed } from '../hooks/register.ts'
 
 const BASE = { started: true, disabled: false, planApproved: true, justCommitted: null }
 
@@ -22,6 +22,22 @@ test('plan, memorias y bitácora siempre editables', () => {
   expect(isEditAllowed(repo + '/app/sesiones/modelo.py', repo)).toBe(false)
   // fuera de un repo, sesiones/ no habilita nada
   expect(isEditAllowed('/tmp/sesiones/x.md', '')).toBe(false)
+})
+
+test('escriturasBash encuentra los archivos que un comando escribe', () => {
+  expect(escriturasBash('sed -i s/a/b/ app/x.py')).toEqual(['app/x.py'])
+  expect(escriturasBash('sudo perl -pi -e "s/a/b/" a.txt')).toEqual(['a.txt'])
+  expect(escriturasBash('echo hola > a.txt && cat b >> /x/c.md')).toEqual(['a.txt', '/x/c.md'])
+  expect(escriturasBash('make &> build.out')).toEqual(['build.out'])
+  expect(escriturasBash('ls | tee -a log.txt')).toEqual(['log.txt'])
+  expect(escriturasBash('dd if=/dev/zero of=img bs=1M count=1')).toEqual(['img'])
+  expect(escriturasBash('truncate -s 0 app.log')).toEqual(['app.log'])
+  expect(escriturasBash("cat <<'EOF' > app/x.py\nprint('a > b')\nEOF")).toEqual(['app/x.py'])
+  // lecturas y redirecciones a descriptores no escriben archivos
+  expect(escriturasBash('git log 2>&1 | head; echo x >&2')).toEqual([])
+  expect(escriturasBash('git commit -m "a > b" -m \'c >> d\'')).toEqual([])
+  expect(escriturasBash('sed -n 1,5p x.py; grep -r foo .')).toEqual([])
+  expect(escriturasBash('diff <(ls a) <(ls b)')).toEqual([])
 })
 
 test('esPush y commitConCoautor reconocen el comando git', () => {
@@ -75,11 +91,18 @@ test('flujo completo: protocolo, plan, commit propio, sin push ni Co-Authored-By
   // Sin plan aprobado, no se edita código
   const edit = { tool: 'Edit', file_path: '/home/dani/work/control_devo/app/x.py', old_string: 'a', new_string: 'b' }
   expect(await deny(edit)).toMatch(/plan aprobado/)
+  // Tampoco por Bash; /tmp, /dev y la bitácora sí
+  expect(await deny({ tool: 'Bash', command: 'sed -i s/a/b/ app/x.py' })).toMatch(/plan aprobado.*app\/x\.py/)
+  expect(await deny({ tool: 'Bash', command: "cat <<'EOF' > app/x.py\nx\nEOF" })).toMatch(/plan aprobado/)
+  expect(await deny({ tool: 'Bash', command: 'ls > /tmp/x; git status 2>/dev/null' })).toBe(undefined)
+  expect(await deny({ tool: 'Bash', command: 'echo nota >> sesiones/2026-10-16.md' })).toBe(undefined)
+  expect(await deny({ tool: 'Bash', command: 'git log --format="%h > %s"' })).toBe(undefined)
   // la bitácora del repo sí; un sesiones/ del código, no
   expect(await deny({ tool: 'Write', file_path: '/home/dani/work/control_devo/sesiones/2026-10-16.md', content: '' })).toBe(undefined)
   expect(await deny({ tool: 'Write', file_path: '/home/dani/work/control_devo/app/sesiones/m.py', content: '' })).toMatch(/plan aprobado/)
   await $.tool.call({ tool: 'ExitPlanMode' } as never)
   expect(await deny(edit)).toBe(undefined)
+  expect(await deny({ tool: 'Bash', command: 'sed -i s/a/b/ app/x.py' })).toBe(undefined)
   // Volver a modo plan pide un plan nuevo
   await $.tool.call({ tool: 'EnterPlanMode' } as never)
   expect(await deny(edit)).toMatch(/plan aprobado/)
