@@ -1,11 +1,12 @@
 # mods de Claude Code
 
-Tres mods para [Claude Code](https://claude.com/claude-code) que uso a diario. Están en español rioplatense, igual que el flujo de trabajo que imponen.
+Cuatro mods para [Claude Code](https://claude.com/claude-code) que uso a diario. Están en español rioplatense, igual que el flujo de trabajo que imponen.
 
 | Mod | Qué hace |
 |---|---|
 | [`flujo-work`](flujo-work/) | Flujo por fases. Al arrancar la sesión, Claude entra en modo plan e investiga: bitácora `sesiones/`, memorias, notas de Obsidian y código. Sin plan aprobado no se edita, ni con Edit/Write ni por Bash. Cada fase cierra con un commit propio, sin `Co-Authored-By`, y con la herramienta `cerrar_fase`, que verifica que el commit exista. Nunca hace `git push` ni escribe en el remoto con `gh`: eso lo hace uno. Avisa cuándo conviene `/clear` o `/compact`. |
 | [`aviso-fin`](aviso-fin/) | Sonido y notificación de escritorio (`paplay` + `notify-send`) cuando Claude termina, pregunta algo o se queda esperando un permiso de verdad. No avisa mientras hay subagentes trabajando. |
+| [`orquestador-worker`](orquestador-worker/) | Dos sesiones sobre el mismo repo. `/orquestador` revisa lo del worker, mantiene los Google Docs del plan y baja sus copias a `auditoria/docs_google/`; no toca código ni git. `/worker` hace todo lo del repo y nunca edita los Docs ni sus copias. Cada rol queda en el prompt de sistema (sobrevive a `/compact`) y sus límites se aplican con bloqueos. La config de cada repo va en `.claude/equipo.md` (ver [`equipo.ejemplo.md`](orquestador-worker/equipo.ejemplo.md)). |
 | [`hud-devo`](hud-devo/) | HUD sobre el prompt: modelo, rama y estado de git, contexto usado, límites de uso, costo y actividad de herramientas y subagentes, con alertas. |
 
 ## Instalación
@@ -15,7 +16,7 @@ Cloná el repo y apuntá Claude Code a las carpetas de los mods en `~/.claude/se
 ```json
 {
   "env": {
-    "CLAUDE_CODE_PLUGIN_DIRS": "/ruta/a/mods/hud-devo:/ruta/a/mods/flujo-work:/ruta/a/mods/aviso-fin"
+    "CLAUDE_CODE_PLUGIN_DIRS": "/ruta/a/mods/hud-devo:/ruta/a/mods/flujo-work:/ruta/a/mods/aviso-fin:/ruta/a/mods/orquestador-worker"
   }
 }
 ```
@@ -35,12 +36,20 @@ Están fijos para mi máquina. Cambialos antes de usar los mods:
 - `/protocolo`: lo vuelve a encender.
 - `/plan-ok`: da el plan por aprobado si saliste del modo plan a mano.
 
+## Comandos de orquestador-worker
+
+- `/orquestador <mensaje>`: la sesión pasa a ser el orquestador y le manda el mensaje.
+- `/worker <mensaje>`: la sesión pasa a ser el worker y le manda el pedido.
+- `/rol`: muestra el rol activo.
+- `/sin-rol`: saca el rol y sus bloqueos.
+
 ## Tests
 
 ```bash
 claude plugin test flujo-work
 claude plugin test aviso-fin
 claude plugin test hud-devo
+claude plugin test orquestador-worker
 ```
 
 ## Licencia

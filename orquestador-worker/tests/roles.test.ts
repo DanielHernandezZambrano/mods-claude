@@ -1,0 +1,134 @@
+import { expect, mock, test } from 'claude-code/testing'
+import { armarPrompt, bloqueo, edicionPermitida, escriturasBash, gitQueEscribe, parseEquipo } from '../hooks/register.ts'
+
+const ROOT = '/home/dani/work/coresa_core'
+const COPIAS = 'auditoria/docs_google'
+
+test('parseEquipo lee el frontmatter y usa valores por defecto', () => {
+  const e = parseEquipo('---\nproyecto: Coresa Core\ncopias: ./auditoria/docs_google/\nrama_base: staging\n---\n# Coresa Core\n\nDocs: X')
+  expect(e.proyecto).toBe('Coresa Core')
+  expect(e.copias).toBe('auditoria/docs_google')
+  expect(e.ramaBase).toBe('staging')
+  expect(e.texto).toMatch(/^# Coresa Core/)
+  const sin = parseEquipo('# Mi Proyecto\n\nnotas')
+  expect(sin.proyecto).toBe('Mi Proyecto')
+  expect(sin.copias).toBe('auditoria/docs_google')
+  expect(sin.ramaBase).toBe('main')
+})
+
+test('armarPrompt junta la plantilla con la config, o avisa que falta', () => {
+  const p = armarPrompt('orquestador', 'PLANTILLA', parseEquipo('---\nproyecto: P\n---\nDoc del plan: abc'), ROOT)
+  expect(p).toMatch(/^PLANTILLA/)
+  expect(p).toMatch(/Carpeta de copias de los Docs: \/home\/dani\/work\/coresa_core\/auditoria\/docs_google\//)
+  expect(p).toMatch(/Doc del plan: abc/)
+  expect(p).toMatch(/🎼 Orquestador/)
+  expect(armarPrompt('worker', 'W', null, ROOT)).toMatch(/FALTA \/home\/dani\/work\/coresa_core\/\.claude\/equipo\.md/)
+})
+
+test('edicionPermitida: el orquestador solo en las copias, el worker en todo menos las copias', () => {
+  const copia = ROOT + '/auditoria/docs_google/plan.md'
+  const codigo = ROOT + '/cmd/app/main.go'
+  expect(edicionPermitida('orquestador', copia, ROOT, COPIAS)).toBe(true)
+  expect(edicionPermitida('orquestador', ROOT + '/auditoria/docs_google/historial/plan_2026-11-02.md', ROOT, COPIAS)).toBe(true)
+  expect(edicionPermitida('orquestador', codigo, ROOT, COPIAS)).toBe(false)
+  expect(edicionPermitida('orquestador', ROOT + '/sesiones/2026-11-02.md', ROOT, COPIAS)).toBe(false)
+  expect(edicionPermitida('orquestador', ROOT + '/auditoria/docs_google_falso.md', ROOT, COPIAS)).toBe(false)
+  expect(edicionPermitida('worker', codigo, ROOT, COPIAS)).toBe(true)
+  expect(edicionPermitida('worker', copia, ROOT, COPIAS)).toBe(false)
+  // plan de modo plan y memorias, siempre
+  expect(edicionPermitida('orquestador', '/home/dani/.claude/plans/x.md', ROOT, COPIAS)).toBe(true)
+  expect(edicionPermitida('orquestador', '/home/dani/.claude/projects/p/memory/m.md', ROOT, COPIAS)).toBe(true)
+  // .claude/ del repo no es «propio»
+  expect(edicionPermitida('orquestador', ROOT + '/.claude/equipo.md', ROOT, COPIAS)).toBe(false)
+})
+
+test('gitQueEscribe separa lectura de escritura', () => {
+  for (const c of ['git status', 'git log --oneline -5', 'git diff main', 'git show origin/main:CLAUDE.md', 'git fetch', 'git branch -a', 'git -C ../x log']) {
+    expect(gitQueEscribe(c)).toBe(false)
+  }
+  for (const c of ['git commit -m x', 'git checkout main', 'git switch -c e1', 'git merge x', 'git stash', 'git -C ../wt reset --hard', 'git add .', 'git pull', 'git branch -D vieja', 'cd x && git rebase main', 'git worktree add ../w']) {
+    expect(gitQueEscribe(c)).toBe(true)
+  }
+})
+
+test('escriturasBash ve redirecciones y operandos de cp, mv, rm', () => {
+  expect(escriturasBash('echo x > a.md')).toEqual(['a.md'])
+  expect(escriturasBash('mv auditoria/docs_google/plan.md auditoria/docs_google/historial/p.md')).toEqual(['auditoria/docs_google/plan.md', 'auditoria/docs_google/historial/p.md'])
+  expect(escriturasBash('cp CLAUDE.md /tmp/x')).toEqual(['/tmp/x'])
+  expect(escriturasBash('rm -rf app/ && mkdir -p z')).toEqual(['app/', 'z'])
+  expect(escriturasBash('git log 2>&1 | head; grep -r "a > b" .')).toEqual([])
+})
+
+test('bloqueo por rol', () => {
+  const b = (rol: 'orquestador' | 'worker', e: Record<string, string>) => bloqueo(rol, e as never, ROOT, ROOT, COPIAS)
+  // orquestador
+  expect(b('orquestador', { tool: 'Edit', file_path: ROOT + '/CLAUDE.md' })).toMatch(/no edita el repo/)
+  expect(b('orquestador', { tool: 'Write', file_path: 'auditoria/docs_google/plan.md' })).toBe(undefined)
+  expect(b('orquestador', { tool: 'Bash', command: 'git commit -m x' })).toMatch(/no cambia ramas/)
+  expect(b('orquestador', { tool: 'Bash', command: 'git log --oneline && git diff' })).toBe(undefined)
+  expect(b('orquestador', { tool: 'Bash', command: 'sed -i s/a/b/ cmd/main.go' })).toMatch(/solo escribe en/)
+  expect(b('orquestador', { tool: 'Bash', command: 'mkdir -p auditoria/docs_google/historial && mv auditoria/docs_google/plan.md auditoria/docs_google/historial/plan_2026-11-02.md' })).toBe(undefined)
+  expect(b('orquestador', { tool: 'mcp__claude_ai_Google_Docs__update_doc' })).toBe(undefined)
+  // worker
+  expect(b('worker', { tool: 'Edit', file_path: ROOT + '/cmd/main.go' })).toBe(undefined)
+  expect(b('worker', { tool: 'Edit', file_path: ROOT + '/auditoria/docs_google/plan.md' })).toMatch(/no edita las copias/)
+  expect(b('worker', { tool: 'Bash', command: 'echo x >> auditoria/docs_google/plan.md' })).toMatch(/no escribe en/)
+  expect(b('worker', { tool: 'Bash', command: 'git commit -m x && go test ./...' })).toBe(undefined)
+  expect(b('worker', { tool: 'mcp__claude_ai_Google_Docs__update_doc' })).toMatch(/no edita los Docs/)
+  expect(b('worker', { tool: 'mcp__claude_ai_Google_Drive__create_file' })).toMatch(/no edita los Docs/)
+  expect(b('worker', { tool: 'mcp__claude_ai_Google_Docs__read_doc' })).toBe(undefined)
+  expect(b('worker', { tool: 'mcp__claude_ai_Google_Drive__read_file_content' })).toBe(undefined)
+})
+
+test('flujo: /orquestador fija el rol, manda el mensaje, bloquea y /sin-rol lo saca', async ($, on) => {
+  const reloj = mock.clock(on, { now: 1_000 })
+  mock.store(on)
+  mock.env(on, { HOME: '/home/dani' })
+  on('ui.status', () => ({ value: undefined }) as never)
+  const escritos: Record<string, string> = {}
+  const enviados: string[] = []
+  on('session.start', (_$, e) => ({ cwd: e.cwd }))
+  on('session.id', () => ({ value: 's1' }))
+  on('session.cwd', () => ({ value: ROOT }))
+  on('process.run', () => ({ value: { exitCode: 0, stdout: ROOT, stderr: '', isStdoutTruncated: false, isStderrTruncated: false } }))
+  on('fs.read', (_$, e) => {
+    const path = String((e as unknown as { path: string }).path)
+    if (path.endsWith('/.claude/equipo.md')) return { value: '---\nproyecto: Coresa Core\n---\nPlan: DOC123' } as never
+    if (path.endsWith('/plantillas/orquestador.md')) return { value: 'ROL ORQUESTADOR' } as never
+    throw new Error('ENOENT')
+  })
+  on('fs.write', (_$, e) => {
+    const w = e as unknown as { path: string; text: string }
+    escritos[w.path] = w.text
+    return { value: undefined } as never
+  })
+  on('command.register', () => ({ value: undefined }) as never)
+  on('prompt.submit', (_$, e) => {
+    enviados.push(e.text)
+    return { text: e.text }
+  })
+  on('tool.call', () => ({ result: 'ok' }))
+  on('prompt.compose', () => ({ sections: [] }))
+  await $.session.start({ cwd: ROOT, surface: 'terminal', isInteractive: true })
+  const deny = async (input: unknown) => ((await $.tool.call(input as never)) as { deny?: string }).deny
+
+  // sin rol no bloquea nada
+  expect(await deny({ tool: 'Edit', file_path: ROOT + '/CLAUDE.md', old_string: 'a', new_string: 'b' })).toBe(undefined)
+
+  const r = await $.command.run({ command: 'orquestador', args: 'revisá el informe' })
+  expect(r.text).toMatch(/🎼 Orquestador activo en Coresa Core/)
+  await reloj.advance(10)
+  expect(enviados).toEqual(['revisá el informe'])
+  expect(escritos['/home/dani/.claude/state/orquestador-worker/s1']).toBe('orquestador')
+  expect(await deny({ tool: 'Edit', file_path: ROOT + '/CLAUDE.md', old_string: 'a', new_string: 'b' })).toMatch(/no edita el repo/)
+  expect(await deny({ tool: 'Write', file_path: ROOT + '/auditoria/docs_google/plan.md', content: '' })).toBe(undefined)
+
+  // el rol queda en el prompt de sistema
+  const compuesto = await $.prompt.compose({ model: 'm', promptModel: 'm', surfaces: [], tools: [], outputStyle: null, traits: [] } as never)
+  expect(JSON.stringify(compuesto)).toMatch(/ROL ORQUESTADOR[\s\S]*DOC123/)
+
+  expect((await $.command.run({ command: 'rol' })).text).toMatch(/Orquestador en Coresa Core/)
+  await $.command.run({ command: 'sin-rol' })
+  expect(escritos['/home/dani/.claude/state/orquestador-worker/s1']).toBe('')
+  expect(await deny({ tool: 'Edit', file_path: ROOT + '/CLAUDE.md', old_string: 'a', new_string: 'b' })).toBe(undefined)
+})
