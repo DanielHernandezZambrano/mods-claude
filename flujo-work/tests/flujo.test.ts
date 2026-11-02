@@ -1,5 +1,5 @@
 import { expect, mock, test } from 'claude-code/testing'
-import { adviceFor, aliasesDePush, commitConCoautor, escriturasBash, esPush, isEditAllowed } from '../hooks/register.ts'
+import { adviceFor, aliasesDePush, commitConCoautor, cuentaParaProtocolo, escriturasBash, esPush, isEditAllowed } from '../hooks/register.ts'
 
 const BASE = { started: true, disabled: false, planApproved: true, justCommitted: null }
 
@@ -157,5 +157,48 @@ test('flujo completo: protocolo, plan, commit propio, sin push ni Co-Authored-By
   // Con /sin-protocolo el push pasa, el Co-Authored-By sigue rechazado
   await $.command.run({ command: 'sin-protocolo' })
   expect(await deny({ tool: 'Bash', command: 'git push' })).toBe(undefined)
+  expect(await deny({ tool: 'Bash', command: 'git commit -m t -m "Co-authored-by: X"' })).toMatch(/sin Co-Authored-By/)
+})
+
+test('cuentaParaProtocolo: lo tipeado y el mensaje de orquestador-worker, no los comandos de rol', () => {
+  expect(cuentaParaProtocolo({ kind: 'composer' })).toBe(true)
+  expect(cuentaParaProtocolo({ kind: 'composer' }, 'orquestador')).toBe(false)
+  expect(cuentaParaProtocolo({ kind: 'composer' }, 'worker')).toBe(false)
+  expect(cuentaParaProtocolo({ kind: 'plugin', name: 'orquestador-worker' })).toBe(true)
+  expect(cuentaParaProtocolo({ kind: 'plugin', name: 'otro' })).toBe(false)
+  expect(cuentaParaProtocolo({ kind: 'bridge' })).toBe(false)
+})
+
+test('con rol orquestador: sin protocolo, sin reglas de fases y sin bloqueo por plan', async ($, on) => {
+  mock.store(on)
+  mock.env(on, { HOME: '/home/dani' })
+  on('session.start', (_$, e) => ({ cwd: e.cwd }))
+  on('session.id', () => ({ value: 's9' }))
+  on('session.cwd', () => ({ value: '/home/dani/work/coresa_core' }))
+  on('fs.read', (_$, e) => {
+    if (String((e as unknown as { path: string }).path) === '/home/dani/.claude/state/orquestador-worker/s9') return { value: 'orquestador' } as never
+    throw new Error('ENOENT')
+  })
+  on('process.run', (_$, e) => {
+    const argv = (e as unknown as { argv: string[] }).argv.join(' ')
+    const out = argv.includes('show-toplevel') ? '/home/dani/work/coresa_core' : ''
+    return { value: { exitCode: 0, stdout: out, stderr: '', isStdoutTruncated: false, isStderrTruncated: false } }
+  })
+  on('tool.register', () => ({ value: undefined }) as never)
+  on('command.register', () => ({ value: undefined }) as never)
+  on('prompt.submit', (_$, e) => ({ text: e.text, context: e.context }))
+  on('prompt.compose', () => ({ sections: [] }))
+  on('tool.call', () => ({ result: 'ok' }))
+  await $.session.start({ cwd: '/home/dani/work/coresa_core', surface: 'terminal', isInteractive: true })
+  const deny = async (input: unknown) => ((await $.tool.call(input as never)) as { deny?: string }).deny
+
+  const first = await $.prompt.submit({ text: 'hola', wait: false, origin: { kind: 'composer' } } as never)
+  expect((first as { context?: string[] }).context ?? []).toEqual([])
+  const compuesto = await $.prompt.compose({ model: 'm', promptModel: 'm', surfaces: [], tools: [], outputStyle: null, traits: [] } as never)
+  expect(JSON.stringify(compuesto)).not.toMatch(/flujo-work:reglas/)
+  expect(await deny({ tool: 'Write', file_path: '/home/dani/work/coresa_core/auditoria/docs_google/plan.md', content: '' })).toBe(undefined)
+  expect(await deny({ tool: 'Bash', command: 'mv auditoria/docs_google/plan.md auditoria/docs_google/historial/p.md > /dev/null' })).toBe(undefined)
+  // push y Co-Authored-By siguen bloqueados
+  expect(await deny({ tool: 'Bash', command: 'git push' })).toMatch(/los hace Dani/)
   expect(await deny({ tool: 'Bash', command: 'git commit -m t -m "Co-authored-by: X"' })).toMatch(/sin Co-Authored-By/)
 })

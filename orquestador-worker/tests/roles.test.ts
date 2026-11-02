@@ -115,7 +115,7 @@ test('flujo: /orquestador fija el rol, manda el mensaje, bloquea y /sin-rol lo s
   // sin rol no bloquea nada
   expect(await deny({ tool: 'Edit', file_path: ROOT + '/CLAUDE.md', old_string: 'a', new_string: 'b' })).toBe(undefined)
 
-  const r = await $.command.run({ command: 'orquestador', args: 'revisá el informe' })
+  const r = await $.command.run({ command: 'orquestador', args: 'revisá el informe' } as never)
   expect(r.text).toMatch(/🎼 Orquestador activo en Coresa Core/)
   await reloj.advance(10)
   expect(enviados).toEqual(['revisá el informe'])
@@ -127,8 +127,8 @@ test('flujo: /orquestador fija el rol, manda el mensaje, bloquea y /sin-rol lo s
   const compuesto = await $.prompt.compose({ model: 'm', promptModel: 'm', surfaces: [], tools: [], outputStyle: null, traits: [] } as never)
   expect(JSON.stringify(compuesto)).toMatch(/ROL ORQUESTADOR[\s\S]*DOC123/)
 
-  expect((await $.command.run({ command: 'rol' })).text).toMatch(/Orquestador en Coresa Core/)
-  await $.command.run({ command: 'sin-rol' })
+  expect((await $.command.run({ command: 'rol' } as never)).text).toMatch(/Orquestador en Coresa Core/)
+  await $.command.run({ command: 'sin-rol' } as never)
   expect(escritos['/home/dani/.claude/state/orquestador-worker/s1']).toBe('')
   expect(await deny({ tool: 'Edit', file_path: ROOT + '/CLAUDE.md', old_string: 'a', new_string: 'b' })).toBe(undefined)
 })
