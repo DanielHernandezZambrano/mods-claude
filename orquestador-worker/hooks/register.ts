@@ -5,6 +5,7 @@ import type { EngineInterface, Register } from 'claude-code'
 //   /worker:      hace todo lo del repo; lee las copias de los Docs y nunca las edita (ni los Docs)
 // La config de cada repo vive en <repo>/.claude/equipo.md (frontmatter + texto libre).
 // El rol se publica en ~/.claude/state/orquestador-worker/<sesión> para que flujo-work lo lea.
+// Las reglas del rol entran como context de prompt.submit (prompt.compose está bypasseado para tier user).
 
 export type Rol = 'orquestador' | 'worker'
 
@@ -140,8 +141,23 @@ export function bloqueo(rol: Rol, e: Llamada, root: string, cwd: string, copias:
 
 // --- estado y entorno ----------------------------------------------------
 
-type Estado = { rol: Rol | null; root: string; copias: string; proyecto: string; prompt: string }
-const VACIO: Estado = { rol: null, root: '', copias: 'auditoria/docs_google', proyecto: '', prompt: '' }
+// inyectado: las reglas ya viajaron como context en un prompt; tokens: el contexto en ese momento
+type Estado = { rol: Rol | null; root: string; copias: string; proyecto: string; prompt: string; inyectado: boolean; tokens: number }
+const VACIO: Estado = { rol: null, root: '', copias: 'auditoria/docs_google', proyecto: '', prompt: '', inyectado: false, tokens: 0 }
+
+/** ¿Hay que volver a pegar las reglas? Nunca se pegaron, o el contexto cayó a menos de la mitad (compactación). */
+export function hayQueInyectar(inyectado: boolean, tokensAntes: number, tokensAhora: number | undefined): boolean {
+  if (!inyectado) return true
+  return tokensAhora !== undefined && tokensAntes > 0 && tokensAhora < tokensAntes / 2
+}
+
+async function tokensDeContexto($: EngineInterface): Promise<number | undefined> {
+  try {
+    return (await $.session.usage()).context.tokens
+  } catch {
+    return undefined
+  }
+}
 
 async function clave($: EngineInterface): Promise<string> {
   return 'rol:' + (await $.session.id())
@@ -199,6 +215,10 @@ async function activar($: EngineInterface, rol: Rol, mensaje: string) {
     copias: equipo?.copias ?? VACIO.copias,
     proyecto: equipo?.proyecto ?? root.split('/').pop() ?? '',
     prompt: armarPrompt(rol, plantilla, equipo, root),
+    // Las reglas viajan ya en el context de este comando (abajo): el prompt que manda el propio mod
+    // con $.prompt.submit no pasa por su propio hook prompt.submit
+    inyectado: true,
+    tokens: (await tokensDeContexto($)) ?? 0,
   }
   await guardar($, estado)
   await publicarRol($, rol)
@@ -211,6 +231,7 @@ async function activar($: EngineInterface, rol: Rol, mensaje: string) {
   $.clock.after(0, () => void $.prompt.submit({ text: texto, asUser: true }))
   return {
     text: ETIQUETA[rol] + ' activo en ' + estado.proyecto + (equipo ? '' : ' — ⚠ falta .claude/equipo.md en ' + root),
+    context: [estado.prompt],
   }
 }
 
@@ -251,12 +272,28 @@ export const register: Register = on => {
     return { text: 'Rol quitado: la sesión vuelve a ser normal.', context: ['Dani quitó el rol de orquestador/worker de esta sesión: ya no aplican esas reglas.'] }
   })
 
-  // Las reglas del rol viajan en el prompt de sistema: sobreviven a /compact
-  on('prompt.compose', async ($, e, next) => {
-    const composed = await next(e)
+  // Las reglas del rol viajan como context de un prompt: cc-plugin-sec-default saltea prompt.compose
+  // en los mods de tier user, así que no pueden ir en el prompt de sistema. /orquestador y /worker
+  // las mandan en el context del comando; este hook las vuelve a pegar en el primer prompt de Dani
+  // después de una compactación (el resumen las borra).
+  on('prompt.submit', async ($, e, next) => {
     const s = await cargar($)
-    if (!s.rol) return composed
-    return { sections: [...composed.sections, { id: 'orquestador-worker:rol', text: s.prompt, scope: 'session' as const }] }
+    if (!s.rol || e.command) return next(e)
+    const ahora = await tokensDeContexto($)
+    if (!hayQueInyectar(s.inyectado, s.tokens, ahora)) return next(e)
+    const r = await next({ ...e, context: [...(e.context ?? []), s.prompt] })
+    if (!r.drop) await guardar($, { ...s, inyectado: true, tokens: ahora ?? 0 })
+    return r
+  })
+
+  // Si este evento llega (sec-default también lo engancha), marca que hay que volver a pegar las
+  // reglas; si lo saltean, la caída de tokens en prompt.submit cubre el mismo caso
+  on('session.compact', async ($, e, next) => {
+    const r = await next(e)
+    if (e.agentId || r.skip !== undefined) return r
+    const s = await cargar($)
+    if (s.rol) await guardar($, { ...s, inyectado: false, tokens: 0 })
+    return r
   })
 
   on('tool.call', async ($, e, next) => {

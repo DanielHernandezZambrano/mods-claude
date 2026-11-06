@@ -1,5 +1,5 @@
 import { expect, mock, test } from 'claude-code/testing'
-import { armarPrompt, bloqueo, edicionPermitida, escriturasBash, gitQueEscribe, parseEquipo } from '../hooks/register.ts'
+import { armarPrompt, bloqueo, hayQueInyectar, edicionPermitida, escriturasBash, gitQueEscribe, parseEquipo } from '../hooks/register.ts'
 
 const ROOT = '/home/dani/work/coresa_core'
 const COPIAS = 'auditoria/docs_google'
@@ -103,12 +103,16 @@ test('flujo: /orquestador fija el rol, manda el mensaje, bloquea y /sin-rol lo s
     return { value: undefined } as never
   })
   on('command.register', () => ({ value: undefined }) as never)
+  const contextos: string[][] = []
   on('prompt.submit', (_$, e) => {
     enviados.push(e.text)
-    return { text: e.text }
+    contextos.push([...(e.context ?? [])])
+    return { text: e.text, context: e.context }
   })
+  let tokens = 50_000
+  on('session.usage', () => ({ value: { startedAt: 0, context: { tokens, window: 200_000 }, rateLimits: [] } }) as never)
+  on('session.compact', (_$, e) => ({ messages: e.messages }) as never)
   on('tool.call', () => ({ result: 'ok' }))
-  on('prompt.compose', () => ({ sections: [] }))
   await $.session.start({ cwd: ROOT, surface: 'terminal', isInteractive: true })
   const deny = async (input: unknown) => ((await $.tool.call(input as never)) as { deny?: string }).deny
 
@@ -123,9 +127,23 @@ test('flujo: /orquestador fija el rol, manda el mensaje, bloquea y /sin-rol lo s
   expect(await deny({ tool: 'Edit', file_path: ROOT + '/CLAUDE.md', old_string: 'a', new_string: 'b' })).toMatch(/no edita el repo/)
   expect(await deny({ tool: 'Write', file_path: ROOT + '/auditoria/docs_google/plan.md', content: '' })).toBe(undefined)
 
-  // el rol queda en el prompt de sistema
-  const compuesto = await $.prompt.compose({ model: 'm', promptModel: 'm', surfaces: [], tools: [], outputStyle: null, traits: [] } as never)
-  expect(JSON.stringify(compuesto)).toMatch(/ROL ORQUESTADOR[\s\S]*DOC123/)
+  // las reglas del rol van en el context del comando, y no se repiten en los prompts siguientes
+  expect((r.context ?? []).join('\n')).toMatch(/ROL ORQUESTADOR[\s\S]*DOC123/)
+  expect(contextos[0]!.join('\n')).not.toMatch(/ROL ORQUESTADOR/)
+  tokens = 80_000
+  await $.prompt.submit({ text: 'seguí' })
+  expect(contextos[1]!.join('\n')).not.toMatch(/ROL ORQUESTADOR/)
+
+  // después de compactar se vuelven a pegar: por el evento session.compact…
+  await $.session.compact({ trigger: 'manual', messages: [{ role: 'user', text: 'resumen', toolUses: [] }] } as never)
+  await $.prompt.submit({ text: 'otra' })
+  expect(contextos[2]!.join('\n')).toMatch(/ROL ORQUESTADOR/)
+  // …o, si ese evento no llega, porque el contexto cayó a menos de la mitad
+  await $.prompt.submit({ text: 'una más' })
+  expect(contextos[3]!.join('\n')).not.toMatch(/ROL ORQUESTADOR/)
+  tokens = 20_000
+  await $.prompt.submit({ text: 'tras compactar' })
+  expect(contextos[4]!.join('\n')).toMatch(/ROL ORQUESTADOR/)
 
   expect((await $.command.run({ command: 'rol' } as never)).text).toMatch(/Orquestador en Coresa Core/)
   await $.command.run({ command: 'sin-rol' } as never)
@@ -153,4 +171,13 @@ test('un comando que choca no impide registrar los demás', async ($, on) => {
   await $.session.start({ cwd: ROOT, surface: 'terminal', isInteractive: true })
   expect(registrados).toEqual(['worker', 'rol', 'sin-rol'])
   expect(avisos.join('\n')).toMatch(/\/orquestador no se registró/)
+})
+
+test('hayQueInyectar: la primera vez y cuando el contexto cae a menos de la mitad', () => {
+  expect(hayQueInyectar(false, 0, undefined)).toBe(true)
+  expect(hayQueInyectar(true, 50_000, 60_000)).toBe(false)
+  expect(hayQueInyectar(true, 50_000, 26_000)).toBe(false)
+  expect(hayQueInyectar(true, 50_000, 24_000)).toBe(true)
+  expect(hayQueInyectar(true, 50_000, undefined)).toBe(false)
+  expect(hayQueInyectar(true, 0, 1_000)).toBe(false)
 })
