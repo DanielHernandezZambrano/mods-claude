@@ -132,3 +132,25 @@ test('flujo: /orquestador fija el rol, manda el mensaje, bloquea y /sin-rol lo s
   expect(escritos['/home/dani/.claude/state/orquestador-worker/s1']).toBe('')
   expect(await deny({ tool: 'Edit', file_path: ROOT + '/CLAUDE.md', old_string: 'a', new_string: 'b' })).toBe(undefined)
 })
+
+test('un comando que choca no impide registrar los demás', async ($, on) => {
+  mock.store(on)
+  const registrados: string[] = []
+  const avisos: string[] = []
+  on('session.start', (_$, e) => ({ cwd: e.cwd }))
+  on('session.id', () => ({ value: 's1' }))
+  on('ui.status', () => ({ value: undefined }) as never)
+  on('ui.log', (_$, e) => {
+    avisos.push(String((e as unknown as { text?: string; message?: string }).text ?? JSON.stringify(e)))
+    return { value: undefined } as never
+  })
+  on('command.register', (_$, e) => {
+    const name = (e as unknown as { name: string }).name
+    if (name === 'orquestador') throw new Error('"/orquestador" refused: it is the user\'s /orquestador')
+    registrados.push(name)
+    return { value: undefined } as never
+  })
+  await $.session.start({ cwd: ROOT, surface: 'terminal', isInteractive: true })
+  expect(registrados).toEqual(['worker', 'rol', 'sin-rol'])
+  expect(avisos.join('\n')).toMatch(/\/orquestador no se registró/)
+})

@@ -219,14 +219,20 @@ async function activar($: EngineInterface, rol: Rol, mensaje: string) {
 export const register: Register = on => {
   on('session.start', async ($, e, next) => {
     const started = await next(e)
-    for (const [name, description, argumentHint] of [
-      ['orquestador', 'Esta sesión es el orquestador: revisa lo del worker, mantiene los Docs y no toca el código', '<mensaje de Dani o informe del worker>'],
-      ['worker', 'Esta sesión es el worker: hace todo lo del repo, lee las copias de los Docs y nunca las edita', '<pedido del orquestador>'],
-    ] as const) {
-      await $.command.register({ name, description, argumentHint })
+    // Cada comando por separado: si uno choca (p. ej. un .claude/commands/orquestador.md del repo),
+    // los demás se registran igual y el choque se avisa en vez de cortar todo el session.start
+    for (const cmd of [
+      { name: 'orquestador', description: 'Esta sesión es el orquestador: revisa lo del worker, mantiene los Docs y no toca el código', argumentHint: '<mensaje de Dani o informe del worker>' },
+      { name: 'worker', description: 'Esta sesión es el worker: hace todo lo del repo, lee las copias de los Docs y nunca las edita', argumentHint: '<pedido del orquestador>' },
+      { name: 'rol', description: 'Muestra el rol de esta sesión (orquestador o worker)', immediate: true },
+      { name: 'sin-rol', description: 'Saca el rol de esta sesión y sus bloqueos', immediate: true },
+    ]) {
+      try {
+        await $.command.register(cmd)
+      } catch (err) {
+        $.ui.log('orquestador-worker: /' + cmd.name + ' no se registró: ' + (err instanceof Error ? err.message : String(err)))
+      }
     }
-    await $.command.register({ name: 'rol', description: 'Muestra el rol de esta sesión (orquestador o worker)', immediate: true })
-    await $.command.register({ name: 'sin-rol', description: 'Saca el rol de esta sesión y sus bloqueos', immediate: true })
     const s = await cargar($)
     if (s.rol) $.ui.status(ETIQUETA[s.rol] + ' · ' + s.proyecto)
     return started
