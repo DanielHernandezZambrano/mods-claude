@@ -3,7 +3,8 @@ import type { EngineInterface, Register } from 'claude-code'
 // Flujo de trabajo de Dani en cada sesión:
 //   1. arranque: investigar (bitácora sesiones/, memorias, Obsidian, código) en modo plan
 //   2. sin plan aprobado no se edita
-//   3. cada fase cierra con un commit de Claude (título + descripción, sin Co-Authored-By) y cerrar_fase
+//   3. cada fase cierra con un commit de Claude (título + descripción, sin Co-Authored-By) y cerrar_fase;
+//      fuera de un repo git, sin commit (ni git init, ni mensajes de commit sugeridos)
 //   4. git push nunca (lo hace Dani); merge entre ramas locales, sí
 //   5. avisa cuándo conviene /clear o /compact
 
@@ -93,7 +94,17 @@ export function escriturasBash(comando: string): string[] {
   return destinos
 }
 
-function protocolText(root: string, bitacoras: string[], notas: string[], diario: string[]): string {
+/** Paso 7 del protocolo: con commit por fase solo si la carpeta es un repo git. */
+export function pasoPlan(esGit: boolean): string {
+  const bloqueo = ' Sin plan aprobado, Edit, Write y las escrituras por Bash quedan bloqueados.'
+  if (esGit) return '7. Presentá el plan con ExitPlanMode, dividido en fases chicas, cada una con su commit.' + bloqueo
+  return (
+    '7. Presentá el plan con ExitPlanMode, dividido en fases chicas. Esta carpeta NO es un repo git: las fases van sin commit; ' +
+    'no hagas git init, no sugieras mensajes de commit ni pongas commits en el plan. Cada fase se cierra con ' + TOOL + ' y sin_commit.' + bloqueo
+  )
+}
+
+function protocolText(root: string, esGit: boolean, bitacoras: string[], notas: string[], diario: string[]): string {
   const lista = (xs: string[]) => (xs.length ? xs.map(x => '   - ' + x).join('\n') : '   - (no hay)')
   return [
     'PROTOCOLO DE ARRANQUE (lo agrega el mod flujo-work de Dani; cumplilo antes de cualquier otra cosa):',
@@ -107,10 +118,22 @@ function protocolText(root: string, bitacoras: string[], notas: string[], diario
     lista(notas.concat(diario)),
     '5. Sobre todo leé el código actual: es la realidad con la que trabajamos hoy, por encima de la bitácora y las memorias.',
     '6. Si falta información de negocio, preguntale a Dani primero (él lo consulta con terceros).',
-    '7. Presentá el plan con ExitPlanMode, dividido en fases chicas, cada una con su commit. Sin plan aprobado, Edit, Write y las escrituras por Bash quedan bloqueados.',
+    pasoPlan(esGit),
     '',
     'Si el mensaje de Dani no trae un requerimiento concreto, terminá el paso 5 y preguntale qué hacemos hoy.',
   ].join('\n')
+}
+
+const RULES_SIN_GIT = [
+  'Flujo de trabajo de Dani (mod flujo-work):',
+  '- Trabajá por fases según el plan aprobado. Al terminar una fase: validala (tests y chequeos), actualizá la bitácora sesiones/AAAA-MM-DD.md si la carpeta la tiene y llamá a ' + TOOL + ' con sin_commit="no es repo git".',
+  '- Esta carpeta NO es un repo git: nada de commits, git init ni mensajes de commit sugeridos.',
+  '- No esquives los bloqueos editando archivos por Bash (sed -i, heredocs, redirecciones).',
+].join('\n')
+
+/** Reglas de la sesión: las de commit solo si la carpeta es un repo git. */
+export function reglas(esGit: boolean): string {
+  return esGit ? RULES : RULES_SIN_GIT
 }
 
 const RULES = [
@@ -190,13 +213,18 @@ async function rolDeSesion($: EngineInterface): Promise<string> {
   }
 }
 
+async function esRepoGit($: EngineInterface): Promise<boolean> {
+  return (await sh($, ['git', 'rev-parse', '--show-toplevel'])) !== ''
+}
+
 async function buildProtocol($: EngineInterface): Promise<string> {
   const root = await repoRoot($)
+  const esGit = await esRepoGit($)
   const bitacoras = (await sh($, ['bash', '-c', 'ls -t sesiones/*.md 2>/dev/null | head -4'], root)).split('\n').filter(Boolean)
   const notas = (await sh($, ['grep', '-rlE', '^repo: *' + root + '/?$', VAULT + '/Proyectos'])).split('\n').filter(Boolean)
   const diario = (await sh($, ['bash', '-c', 'ls -t ' + VAULT + '/Diario/*.md 2>/dev/null | head -2'])).split('\n').filter(Boolean)
   if (notas.length === 0) notas.push(VAULT + '/INICIO.md (buscá ahí la nota del proyecto, en Mapa de Proyectos)')
-  return protocolText(root, bitacoras, notas, diario)
+  return protocolText(root, esGit, bitacoras, notas, diario)
 }
 
 type Cierre = { ok: true; nota?: string } | { ok: false; motivo: string }
@@ -288,7 +316,7 @@ export const register: Register = on => {
   on('prompt.compose', async ($, e, next) => {
     const composed = await next(e)
     if ((await load($)).disabled || (await rolDeSesion($)) === 'orquestador') return composed
-    return { sections: [...composed.sections, { id: 'flujo-work:reglas', text: RULES, scope: 'session' as const }] }
+    return { sections: [...composed.sections, { id: 'flujo-work:reglas', text: reglas(await esRepoGit($)), scope: 'session' as const }] }
   })
 
   on('session.measure', async ($, e, next) => {

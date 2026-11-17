@@ -1,5 +1,5 @@
 import { expect, mock, test } from 'claude-code/testing'
-import { adviceFor, aliasesDePush, commitConCoautor, cuentaParaProtocolo, escriturasBash, esPush, isEditAllowed } from '../hooks/register.ts'
+import { adviceFor, aliasesDePush, commitConCoautor, cuentaParaProtocolo, escriturasBash, esPush, isEditAllowed, pasoPlan, reglas } from '../hooks/register.ts'
 
 const BASE = { started: true, disabled: false, planApproved: true, justCommitted: null }
 
@@ -104,6 +104,7 @@ test('flujo completo: protocolo, plan, commit propio, sin push ni Co-Authored-By
   expect(ctx).toMatch(/sesiones\/2026-10-02\.md/)
   expect(ctx).toMatch(/Devos_App\.md/)
   expect(ctx).toMatch(/NUNCA leas la carpeta Credenciales/)
+  expect(ctx).toMatch(/cada una con su commit/)
   // El segundo, no
   const second = await $.prompt.submit({ text: 'otra cosa', wait: false, origin: { kind: 'composer' } } as never)
   expect((second as { context?: string[] }).context ?? []).toEqual([])
@@ -201,4 +202,48 @@ test('con rol orquestador: sin protocolo, sin reglas de fases y sin bloqueo por 
   // push y Co-Authored-By siguen bloqueados
   expect(await deny({ tool: 'Bash', command: 'git push' })).toMatch(/los hace Dani/)
   expect(await deny({ tool: 'Bash', command: 'git commit -m t -m "Co-authored-by: X"' })).toMatch(/sin Co-Authored-By/)
+})
+
+test('pasoPlan y reglas: commit por fase solo dentro de un repo git', () => {
+  expect(pasoPlan(true)).toMatch(/cada una con su commit/)
+  expect(pasoPlan(false)).not.toMatch(/cada una con su commit/)
+  expect(pasoPlan(false)).toMatch(/NO es un repo git.*sin commit/)
+  expect(pasoPlan(false)).toMatch(/no hagas git init/)
+  expect(reglas(true)).toMatch(/commiteala vos/)
+  expect(reglas(false)).not.toMatch(/commiteala vos|git commit -m/)
+  expect(reglas(false)).toMatch(/sin_commit="no es repo git"/)
+})
+
+test('fuera de un repo git: el protocolo no pide commits', async ($, on) => {
+  mock.clock(on, { now: 1_000_000 })
+  mock.store(on)
+  on('session.start', (_$, e) => ({ cwd: e.cwd }))
+  on('session.id', () => ({ value: 's7' }))
+  on('session.cwd', () => ({ value: '/home/dani/work/consultas-sap-wms' }))
+  on('process.run', (_$, e) => {
+    const argv = (e as unknown as { argv: string[] }).argv.join(' ')
+    // git rev-parse falla: no es un repo
+    if (argv.includes('show-toplevel')) return { value: { exitCode: 128, stdout: '', stderr: 'fatal: not a git repository', isStdoutTruncated: false, isStderrTruncated: false } }
+    const out = argv.includes('sesiones') ? 'sesiones/2026-11-06_x.md' : ''
+    return { value: { exitCode: 0, stdout: out, stderr: '', isStdoutTruncated: false, isStderrTruncated: false } }
+  })
+  on('tool.register', () => ({ value: undefined }) as never)
+  on('command.register', () => ({ value: undefined }) as never)
+  on('prompt.submit', (_$, e) => ({ text: e.text, context: e.context }))
+  on('prompt.compose', () => ({ sections: [] }))
+  on('tool.call', () => ({ result: 'ok' }))
+  await $.session.start({ cwd: '/home/dani/work/consultas-sap-wms', surface: 'terminal', isInteractive: true })
+
+  const first = await $.prompt.submit({ text: 'hola', wait: false, origin: { kind: 'composer' } } as never)
+  const ctx = (first as { context?: string[] }).context?.join('\n') ?? ''
+  expect(ctx).toMatch(/EnterPlanMode/)
+  expect(ctx).toMatch(/consultas-sap-wms/)
+  expect(ctx).toMatch(/NO es un repo git/)
+  expect(ctx).not.toMatch(/cada una con su commit/)
+  const compuesto = JSON.stringify(await $.prompt.compose({ model: 'm', promptModel: 'm', surfaces: [], tools: [], outputStyle: null, traits: [] } as never))
+  expect(compuesto).toMatch(/NO es un repo git/)
+  expect(compuesto).not.toMatch(/commiteala vos/)
+  // cerrar_fase sin commit pasa
+  const r = (await $.tool.call({ tool: 'mcp__flujo-work__cerrar_fase', fase: 'F1', resumen: 'x', sin_commit: 'no es repo git' } as never)) as { result?: string }
+  expect(String(r.result)).toMatch(/F1 registrada \(sin commit: no es repo git\)/)
 })
