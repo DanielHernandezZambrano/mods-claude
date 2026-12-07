@@ -20,7 +20,6 @@ export type Estado = {
   status: 'busy' | 'waiting' | 'idle'
   waitingFor: string | null
   motivo: Motivo
-  nueva: boolean // todavía no corrió ningún turno: no cuenta como parada
   error: boolean // el último turno se cortó por error o rechazo
   desde: number // ms del último cambio de status
 }
@@ -90,7 +89,6 @@ async function iniciar($: EngineInterface, cwd: string) {
     status: estado?.status ?? 'idle',
     waitingFor: null,
     motivo: null,
-    nueva: true,
     error: false,
     desde: Date.now(),
   }
@@ -113,7 +111,7 @@ export const register: Register = on => {
     cambiar($, {
       status: e.status,
       waitingFor: e.waitingFor ?? null,
-      ...(e.status === 'busy' ? { nueva: false, error: false } : {}),
+      ...(e.status === 'busy' ? { error: false } : {}),
       ...(e.status !== 'waiting' ? { motivo: null } : {}),
     })
     return r
@@ -122,14 +120,14 @@ export const register: Register = on => {
   // Pregunta o plan: sus diálogos salen en el chequeo de permiso, así que se marca antes; el waiting
   // que llega después es por esto. Se limpia cuando la sesión deja de esperar.
   on('tool.check', { tool: ['AskUserQuestion', 'ExitPlanMode'] }, async ($, e, next) => {
-    cambiar($, { motivo: e.tool === 'AskUserQuestion' ? 'pregunta' : 'plan', nueva: false })
+    cambiar($, { motivo: e.tool === 'AskUserQuestion' ? 'pregunta' : 'plan' })
     return next(e)
   })
 
   on('turn.complete', async ($, e, next) => {
     const r = await next(e)
     if (e.agentId === undefined && estado) {
-      cambiar($, { error: e.reason === 'error' || e.reason === 'refusal', nueva: false, lugar: await lugar($, estado.cwd) })
+      cambiar($, { error: e.reason === 'error' || e.reason === 'refusal', lugar: await lugar($, estado.cwd) })
     }
     return r
   })
@@ -137,7 +135,7 @@ export const register: Register = on => {
   on('session.end', async ($, e, next) => {
     if (estado && path) {
       if (e.reason === 'clear') {
-        cambiar($, { nueva: true, error: false, motivo: null, lugar: carpeta(estado.cwd) })
+        cambiar($, { error: false, motivo: null, lugar: carpeta(estado.cwd) })
       } else {
         const p = path
         estado = null

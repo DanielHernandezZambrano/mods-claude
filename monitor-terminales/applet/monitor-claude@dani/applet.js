@@ -18,7 +18,10 @@ const ByteArray = imports.byteArray;
 const HOME = GLib.get_home_dir();
 const REGISTRO = HOME + '/.claude/sessions';
 const EXTRAS = HOME + '/.claude/state/monitor-terminales';
-const CADA_MS = 1500;
+// Los cambios de estado llegan al instante por FileMonitor; el timer solo revisa /proc (procesos que
+// murieron sin avisar, shells de fondo) y refresca el «hace X min»
+const CADA_MS = 3000;
+const REBOTE_MS = 150;
 
 // clave → [texto, clase de color, cuenta como parada]
 const ESTADOS = {
@@ -28,7 +31,6 @@ const ESTADOS = {
   plan: ['Plan para aprobar', 'mc-ambar', true],
   esperando: ['Te espera', 'mc-ambar', true],
   termino: ['Terminó', 'mc-gris', true],
-  nueva: ['Sin empezar', 'mc-gris', false],
   fondo: ['Shell de fondo', 'mc-verde', false],
   trabajando: ['Trabajando', 'mc-verde', false],
 };
@@ -62,9 +64,13 @@ function listar(dir) {
   return nombres;
 }
 
-function vivo(pid) {
-  const comm = leerTexto('/proc/' + pid + '/comm');
-  return comm !== null && comm.trim() === 'claude';
+// Vivo y el mismo proceso: el registro guarda procStart = campo 22 de /proc/<pid>/stat, así un pid
+// reciclado no cuenta
+function vivo(pid, procStart) {
+  const stat = leerTexto('/proc/' + pid + '/stat');
+  if (stat === null) return false;
+  const campos = stat.slice(stat.lastIndexOf(')') + 2).split(' ');
+  return procStart ? campos[19] === String(procStart) : (leerTexto('/proc/' + pid + '/comm') || '').trim() === 'claude';
 }
 
 function windowIdDe(pid) {
@@ -87,7 +93,6 @@ function clasificar(s, extra) {
     return 'esperando';
   }
   if (tieneShellDeFondo(s.pid)) return 'fondo';
-  if (extra && extra.nueva) return 'nueva';
   return extra && extra.error ? 'error' : 'termino';
 }
 
@@ -137,13 +142,13 @@ class MonitorClaude extends Applet.Applet {
     this._applet_tooltip.show = () => {};
     this.actor.add_style_class_name('mc-applet');
     // Inline gana sobre el tema en todos los estados (hover, menú abierto)
-    this.actor.set_style('background-color: transparent; background-image: none; background-gradient-direction: none; box-shadow: none; border: none; padding: 3px 6px;');
+    this.actor.set_style('background-color: transparent; background-image: none; background-gradient-direction: none; box-shadow: none; border: none; padding: 2px 6px;');
     this.sesiones = [];
     this.firma = '';
 
     this.chip = new St.BoxLayout({ style_class: 'mc-chip', y_align: Clutter.ActorAlign.CENTER });
     this.badge = new St.Label({ style_class: 'mc-badge', text: '0', y_align: Clutter.ActorAlign.CENTER });
-    this.resumen = new St.Label({ style_class: 'mc-tenue', text: '', y_align: Clutter.ActorAlign.CENTER });
+    this.resumen = new St.Label({ style_class: 'mc-tenue', text: '', x_expand: true, x_align: Clutter.ActorAlign.START, y_align: Clutter.ActorAlign.CENTER });
     this.chip.add_child(new St.Label({ style_class: 'mc-nombre', text: 'Claude', y_align: Clutter.ActorAlign.CENTER }));
     this.chip.add_child(this.badge);
     this.chip.add_child(this.resumen);
@@ -165,10 +170,30 @@ class MonitorClaude extends Applet.Applet {
       return [Math.round(Math.max(mon.x, Math.min(x, mon.x + mon.width - ancho))), y];
     };
 
+    this.monitores = [];
+    this.rebote = 0;
+    for (const dir of [REGISTRO, EXTRAS]) {
+      try {
+        GLib.mkdir_with_parents(dir, 0o700);
+        const mon = Gio.File.new_for_path(dir).monitor_directory(Gio.FileMonitorFlags.NONE, null);
+        mon.connect('changed', () => this.pedirActualizar());
+        this.monitores.push(mon);
+      } catch (e) {}
+    }
     this.actualizar();
     this.timer = GLib.timeout_add(GLib.PRIORITY_DEFAULT, CADA_MS, () => {
       this.actualizar();
       return GLib.SOURCE_CONTINUE;
+    });
+  }
+
+  // Una ráfaga de escrituras se junta en una sola lectura
+  pedirActualizar() {
+    if (this.rebote) return;
+    this.rebote = GLib.timeout_add(GLib.PRIORITY_DEFAULT, REBOTE_MS, () => {
+      this.rebote = 0;
+      this.actualizar();
+      return GLib.SOURCE_REMOVE;
     });
   }
 
@@ -177,7 +202,7 @@ class MonitorClaude extends Applet.Applet {
     for (const nombre of listar(REGISTRO)) {
       if (!nombre.endsWith('.json')) continue;
       const s = leerJson(REGISTRO + '/' + nombre);
-      if (!s || !s.pid || s.kind !== 'interactive' || !vivo(s.pid)) continue;
+      if (!s || !s.pid || s.kind !== 'interactive' || !vivo(s.pid, s.procStart)) continue;
       const extra = leerJson(EXTRAS + '/' + s.pid + '.json');
       const clave = clasificar(s, extra);
       sesiones.push({
@@ -265,7 +290,10 @@ class MonitorClaude extends Applet.Applet {
 
   on_applet_removed_from_panel() {
     if (this.timer) GLib.source_remove(this.timer);
-    this.timer = 0;
+    if (this.rebote) GLib.source_remove(this.rebote);
+    this.timer = this.rebote = 0;
+    for (const mon of this.monitores) mon.cancel();
+    this.monitores = [];
   }
 }
 

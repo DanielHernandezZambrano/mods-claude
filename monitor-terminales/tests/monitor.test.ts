@@ -44,16 +44,13 @@ test('al iniciar publica pid, ventana y repo, e instala el applet', async ($, on
   expect(s.windowId).toBe('83886085')
   expect(s.lugar).toBe('mi-repo')
   expect(s.status).toBe('idle')
-  expect(s.nueva).toBe(true)
   expect(t.comandos.some(a => a[0] === 'sh' && String(a[1]).endsWith('/applet/instalar.sh'))).toBe(true)
 })
 
-test('session.state: busy saca lo de nueva, waiting guarda en qué espera', async ($, on) => {
+test('session.state: waiting guarda en qué espera', async ($, on) => {
   const t = entorno(on)
   await $.session.start(inicio)
   await $.session.state({ status: 'busy' })
-  await new Promise(r => setTimeout(r, 0))
-  expect(t.leer().nueva).toBe(false)
   await $.session.state({ status: 'waiting', waitingFor: 'permission prompt' })
   await new Promise(r => setTimeout(r, 0))
   expect(t.leer().status).toBe('waiting')
@@ -74,13 +71,13 @@ test('AskUserQuestion marca pregunta y se limpia al volver a trabajar', async ($
   expect(t.leer().motivo).toBe(null)
 })
 
-test('session.end borra el archivo, salvo /clear que lo deja como nueva', async ($, on) => {
+test('session.end borra el archivo, salvo /clear que lo conserva', async ($, on) => {
   const t = entorno(on)
   await $.session.start(inicio)
   await $.session.state({ status: 'busy' })
   await $.session.end({ reason: 'clear', sessionId: 'ses-1', resume: { id: 'ses-1' } } as never)
   await new Promise(r => setTimeout(r, 0))
-  expect(t.leer().nueva).toBe(true)
+  expect(t.leer().pid).toBe(4242)
   expect(t.borrado).toEqual([])
   await $.session.end({ reason: 'prompt_input_exit', sessionId: 'ses-1', resume: { id: 'ses-1' } } as never)
   expect(t.borrado).toEqual([ARCHIVO])

@@ -10,15 +10,17 @@
   background-image: none;
   box-shadow: none;
   border: none;
-  padding: 3px 6px;
+  padding: 2px 6px;
 }
 
 .mc-chip {
   background-color: #1b1b1d;
   border: 1px solid rgba(230, 230, 230, 0.75);
   border-radius: 6px;
-  padding: 1px 10px;
-  spacing: 8px;
+  padding: 2px 14px;
+  spacing: 10px;
+  min-width: 430px;
+  font-size: 1.1em;
 }
 .mc-applet:hover .mc-chip,
 .mc-applet:checked .mc-chip { background-color: #26262a; }
@@ -42,6 +44,7 @@
   padding: 6px 0;
   color: #e6e6e6;
   min-width: 36em;
+  font-size: 1.08em;
 }
 .mc-item { padding: 8px 16px; }
 .mc-item:active,
