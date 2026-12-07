@@ -1,9 +1,13 @@
 // Monitor de terminales Claude: chip en el panel con la cantidad de sesiones paradas y un desplegable
-// con todas. Lee ~/.claude/state/monitor-terminales/<pid>.json, que escribe el mod monitor-terminales
-// en cada sesión. Click en una fila → enfoca esa terminal (wmctrl).
+// con todas. La lista sale del registro propio de Claude (~/.claude/sessions/<pid>.json: todas las
+// sesiones interactivas, con o sin el mod, con status busy/waiting/idle y waitingFor). Si la sesión
+// corre el mod monitor-terminales, ~/.claude/state/monitor-terminales/<pid>.json agrega si la espera
+// es una pregunta o un plan, si se cortó por error y si todavía no empezó.
+// Click en una fila → enfoca esa terminal (wmctrl con el WINDOWID de la sesión).
 
 const Applet = imports.ui.applet;
 const PopupMenu = imports.ui.popupMenu;
+const Main = imports.ui.main;
 const St = imports.gi.St;
 const Gio = imports.gi.Gio;
 const GLib = imports.gi.GLib;
@@ -11,40 +15,61 @@ const Clutter = imports.gi.Clutter;
 const Util = imports.misc.util;
 const ByteArray = imports.byteArray;
 
-const DIR = GLib.get_home_dir() + '/.claude/state/monitor-terminales';
+const HOME = GLib.get_home_dir();
+const REGISTRO = HOME + '/.claude/sessions';
+const EXTRAS = HOME + '/.claude/state/monitor-terminales';
 const CADA_MS = 1500;
 
-const FONDO = '#1b1b1d';
-const BORDE = 'rgba(230,230,230,0.75)';
-const TEXTO = '#e6e6e6';
-const TENUE = '#9a9a9f';
-
-// clave → [texto, color, cuenta como parada]
+// clave → [texto, clase de color, cuenta como parada]
 const ESTADOS = {
-  permiso: ['Pide permiso', '#e5534b', true],
-  pregunta: ['Te pregunta', '#e0a340', true],
-  plan: ['Plan para aprobar', '#b083f0', true],
-  esperando: ['Esperando', '#e0a340', true],
-  error: ['Se cortó (error)', '#e5534b', true],
-  termino: ['Terminó', '#d97757', true],
-  fondo: ['Shell de fondo', '#6cb6ff', false],
-  trabajando: ['Trabajando', '#57ab5a', false],
-  nueva: ['Sin empezar', TENUE, false],
+  permiso: ['Pide permiso', 'mc-rojo', true],
+  error: ['Se cortó (error)', 'mc-rojo', true],
+  pregunta: ['Te pregunta', 'mc-ambar', true],
+  plan: ['Plan para aprobar', 'mc-ambar', true],
+  esperando: ['Te espera', 'mc-ambar', true],
+  termino: ['Terminó', 'mc-gris', true],
+  nueva: ['Sin empezar', 'mc-gris', false],
+  fondo: ['Shell de fondo', 'mc-verde', false],
+  trabajando: ['Trabajando', 'mc-verde', false],
 };
 
 function leerTexto(path) {
   try {
     const [ok, bytes] = GLib.file_get_contents(path);
-    // /proc/<pid>/cmdline separa con NUL, y ByteArray.toString corta en el primero
-    return ok ? ByteArray.toString(bytes.map(b => (b === 0 ? 32 : b))) : null;
+    // /proc/<pid>/cmdline y environ separan con NUL, y ByteArray.toString corta en el primero
+    return ok ? ByteArray.toString(bytes.map(b => (b === 0 ? 10 : b))) : null;
   } catch (e) {
     return null;
   }
 }
 
+function leerJson(path) {
+  try {
+    return JSON.parse(leerTexto(path) || '');
+  } catch (e) {
+    return null;
+  }
+}
+
+function listar(dir) {
+  const nombres = [];
+  try {
+    const en = Gio.File.new_for_path(dir).enumerate_children('standard::name', Gio.FileQueryInfoFlags.NONE, null);
+    let info;
+    while ((info = en.next_file(null)) !== null) nombres.push(info.get_name());
+    en.close(null);
+  } catch (e) {}
+  return nombres;
+}
+
 function vivo(pid) {
   const comm = leerTexto('/proc/' + pid + '/comm');
   return comm !== null && comm.trim() === 'claude';
+}
+
+function windowIdDe(pid) {
+  const m = /^WINDOWID=(\d+)$/m.exec(leerTexto('/proc/' + pid + '/environ') || '');
+  return m ? m[1] : '';
 }
 
 // Un Bash de Claude que sigue vivo con la sesión idle es una shell de fondo
@@ -53,21 +78,47 @@ function tieneShellDeFondo(pid) {
   return hijos.some(h => (leerTexto('/proc/' + h + '/cmdline') || '').includes('shell-snapshots'));
 }
 
-function clasificar(s) {
+function clasificar(s, extra) {
   if (s.status === 'busy') return 'trabajando';
   if (s.status === 'waiting') {
     if (s.waitingFor === 'permission prompt' || s.waitingFor === 'sandbox request') return 'permiso';
-    if (s.motivo === 'pregunta') return 'pregunta';
-    if (s.motivo === 'plan') return 'plan';
+    if (extra && extra.status === 'waiting' && extra.motivo === 'pregunta') return 'pregunta';
+    if (extra && extra.status === 'waiting' && extra.motivo === 'plan') return 'plan';
     return 'esperando';
   }
   if (tieneShellDeFondo(s.pid)) return 'fondo';
-  if (s.nueva) return 'nueva';
-  return s.error ? 'error' : 'termino';
+  if (extra && extra.nueva) return 'nueva';
+  return extra && extra.error ? 'error' : 'termino';
+}
+
+function padre(pid) {
+  // /proc/<pid>/stat: "pid (comm) estado ppid ..."; comm puede tener espacios
+  const stat = leerTexto('/proc/' + pid + '/stat') || '';
+  const m = /\)\s+\S+\s+(\d+)/.exec(stat.slice(stat.lastIndexOf(')')));
+  return m ? parseInt(m[1], 10) : 0;
+}
+
+function elegirVentana(s, ventanas) {
+  const directa = parseInt(s.windowId, 10);
+  if (directa && ventanas.some(v => v.id === directa)) return directa;
+  // El primer ancestro con ventanas es la terminal (o el editor) donde corre claude
+  let pid = padre(s.pid);
+  for (let i = 0; pid > 1 && i < 8; i++, pid = padre(pid)) {
+    const suyas = ventanas.filter(v => v.pid === pid);
+    if (!suyas.length) continue;
+    // La del proyecto: la carpeta más profunda del cwd que aparezca al inicio del título
+    const partes = (s.cwd || '').split('/').filter(Boolean).reverse();
+    for (const parte of partes) {
+      const v = suyas.find(w => w.titulo === parte || w.titulo.startsWith(parte + ' '));
+      if (v) return v.id;
+    }
+    return suyas[0].id;
+  }
+  return 0;
 }
 
 function hace(ms) {
-  const seg = Math.max(0, Math.floor((Date.now() - ms) / 1000));
+  const seg = Math.max(0, Math.floor((Date.now() - (ms || Date.now())) / 1000));
   if (seg < 60) return 'recién';
   const min = Math.floor(seg / 60);
   if (min < 60) return 'hace ' + min + ' min';
@@ -75,39 +126,44 @@ function hace(ms) {
   return 'hace ' + h + ' h ' + (min % 60) + ' min';
 }
 
-function limpiarTitulo(t) {
-  // Claude antepone un spinner/estado al título ("✳ Claude Code", "◑ tarea")
-  return (t || '').replace(/^[^\p{L}\p{N}]+/u, '').trim();
+function carpeta(cwd) {
+  return (cwd || '').split('/').filter(Boolean).pop() || cwd || '';
 }
 
 class MonitorClaude extends Applet.Applet {
   constructor(metadata, orientation, panelHeight, instanceId) {
     super(orientation, panelHeight, instanceId);
-    this.set_applet_tooltip('Terminales de Claude');
-    this.titulos = {};
+    // Sin tooltip: el chip ya dice qué es
+    this._applet_tooltip.show = () => {};
+    this.actor.add_style_class_name('mc-applet');
+    // Inline gana sobre el tema en todos los estados (hover, menú abierto)
+    this.actor.set_style('background-color: transparent; background-image: none; background-gradient-direction: none; box-shadow: none; border: none; padding: 3px 6px;');
     this.sesiones = [];
     this.firma = '';
 
-    this.chip = new St.BoxLayout({
-      style: 'background-color:' + FONDO + '; border:1px solid ' + BORDE + '; border-radius:6px; padding:1px 10px; spacing:8px;',
-      y_align: Clutter.ActorAlign.CENTER,
-    });
-    this.nombre = new St.Label({ text: 'Claude', y_align: Clutter.ActorAlign.CENTER, style: 'color:' + TEXTO + '; font-weight:bold;' });
-    this.badge = new St.Label({ text: '0', y_align: Clutter.ActorAlign.CENTER });
-    this.resumen = new St.Label({ text: '', y_align: Clutter.ActorAlign.CENTER, style: 'color:' + TENUE + ';' });
-    this.flecha = new St.Label({ text: '▾', y_align: Clutter.ActorAlign.CENTER, style: 'color:' + TENUE + ';' });
-    this.chip.add_child(this.nombre);
+    this.chip = new St.BoxLayout({ style_class: 'mc-chip', y_align: Clutter.ActorAlign.CENTER });
+    this.badge = new St.Label({ style_class: 'mc-badge', text: '0', y_align: Clutter.ActorAlign.CENTER });
+    this.resumen = new St.Label({ style_class: 'mc-tenue', text: '', y_align: Clutter.ActorAlign.CENTER });
+    this.chip.add_child(new St.Label({ style_class: 'mc-nombre', text: 'Claude', y_align: Clutter.ActorAlign.CENTER }));
     this.chip.add_child(this.badge);
     this.chip.add_child(this.resumen);
-    this.chip.add_child(this.flecha);
+    this.chip.add_child(new St.Label({ style_class: 'mc-tenue', text: '▾', y_align: Clutter.ActorAlign.CENTER }));
     this.actor.add_actor(this.chip);
-    this.actor.set_style('padding: 3px 6px;');
 
     this.menuManager = new PopupMenu.PopupMenuManager(this);
     this.menu = new Applet.AppletPopupMenu(this, orientation);
     this.menuManager.addMenu(this.menu);
-    const estiloMenu = 'background-color:' + FONDO + '; border:1px solid ' + BORDE + '; border-radius:6px; color:' + TEXTO + ';';
-    this.menu.box.set_style(estiloMenu + ' padding:4px 0;');
+    this.menu.box.add_style_class_name('mc-menu');
+
+    // El desplegable arranca en el borde izquierdo del chip (Cinnamon lo centra)
+    const calcular = this.menu._calculatePosition.bind(this.menu);
+    this.menu._calculatePosition = () => {
+      const [, y] = calcular();
+      const [x] = this.chip.get_transformed_position();
+      const ancho = this.menu.actor.get_preferred_size()[2];
+      const mon = Main.layoutManager.findMonitorForActor(this.actor);
+      return [Math.round(Math.max(mon.x, Math.min(x, mon.x + mon.width - ancho))), y];
+    };
 
     this.actualizar();
     this.timer = GLib.timeout_add(GLib.PRIORITY_DEFAULT, CADA_MS, () => {
@@ -118,55 +174,33 @@ class MonitorClaude extends Applet.Applet {
 
   leerSesiones() {
     const sesiones = [];
-    let dir;
-    try {
-      dir = Gio.File.new_for_path(DIR).enumerate_children('standard::name', Gio.FileQueryInfoFlags.NONE, null);
-    } catch (e) {
-      return sesiones;
-    }
-    let info;
-    while ((info = dir.next_file(null)) !== null) {
-      const nombre = info.get_name();
+    for (const nombre of listar(REGISTRO)) {
       if (!nombre.endsWith('.json')) continue;
-      const path = DIR + '/' + nombre;
-      let s;
-      try {
-        s = JSON.parse(leerTexto(path) || '');
-      } catch (e) {
-        continue; // a medio escribir: se lee en la próxima vuelta
-      }
-      if (!s || !s.pid) continue;
-      if (!vivo(s.pid)) {
-        try { Gio.File.new_for_path(path).delete(null); } catch (e) {}
-        continue;
-      }
-      s.clave = clasificar(s);
-      sesiones.push(s);
+      const s = leerJson(REGISTRO + '/' + nombre);
+      if (!s || !s.pid || s.kind !== 'interactive' || !vivo(s.pid)) continue;
+      const extra = leerJson(EXTRAS + '/' + s.pid + '.json');
+      const clave = clasificar(s, extra);
+      sesiones.push({
+        pid: s.pid,
+        nombre: s.name || (extra && extra.lugar) || carpeta(s.cwd),
+        carpeta: carpeta(s.cwd),
+        cwd: s.cwd,
+        windowId: (extra && extra.windowId) || windowIdDe(s.pid),
+        desde: s.statusUpdatedAt || s.updatedAt || s.startedAt,
+        clave,
+      });
     }
-    dir.close(null);
+    // Los archivos del mod de sesiones que ya no existen
+    for (const nombre of listar(EXTRAS)) {
+      const pid = parseInt(nombre, 10);
+      if (pid && !vivo(pid)) {
+        try { Gio.File.new_for_path(EXTRAS + '/' + nombre).delete(null); } catch (e) {}
+      }
+    }
     return sesiones;
   }
 
-  // Títulos de las ventanas (Claude pone el de la sesión): wmctrl -l, asíncrono
-  pedirTitulos() {
-    Util.spawnCommandLineAsyncIO('', (stdout, stderr, code) => {
-      if (code !== 0) return;
-      const t = {};
-      for (const linea of stdout.split('\n')) {
-        const m = /^(0x[0-9a-f]+)\s+\S+\s+\S+\s+(.*)$/i.exec(linea);
-        if (m) t[parseInt(m[1], 16)] = limpiarTitulo(m[2]);
-      }
-      this.titulos = t;
-    }, { argv: ['wmctrl', '-l'] });
-  }
-
-  titulo(s) {
-    const t = this.titulos[parseInt(s.windowId, 10)];
-    return t && t !== 'Claude Code' ? t : s.lugar || 'Claude';
-  }
-
   actualizar() {
-    this.pedirTitulos();
     const sesiones = this.leerSesiones();
     sesiones.sort((a, b) => {
       const pa = ESTADOS[a.clave][2], pb = ESTADOS[b.clave][2];
@@ -178,48 +212,51 @@ class MonitorClaude extends Applet.Applet {
 
     this.actor.visible = sesiones.length > 0;
     this.badge.set_text(String(paradas));
-    this.badge.set_style('color:#ffffff; font-weight:bold; border-radius:9px; padding:0 7px; background-color:' + (paradas > 0 ? '#d97757' : '#3a3a3e') + ';');
+    if (paradas > 0) this.badge.add_style_class_name('mc-hay');
+    else this.badge.remove_style_class_name('mc-hay');
     this.resumen.set_text((paradas === 1 ? 'parada' : 'paradas') + ' · ' + sesiones.length + (sesiones.length === 1 ? ' terminal' : ' terminales'));
 
-    const firma = JSON.stringify(sesiones.map(s => [s.pid, s.clave, this.titulo(s), s.lugar, hace(s.desde)]));
+    const firma = JSON.stringify(sesiones.map(s => [s.pid, s.clave, s.nombre, hace(s.desde)]));
     if (firma !== this.firma) {
       this.firma = firma;
-      this.armarMenu(paradas);
+      this.armarMenu();
     }
   }
 
-  armarMenu(paradas) {
+  armarMenu() {
     this.menu.removeAll();
-    const cab = new PopupMenu.PopupBaseMenuItem({ reactive: false });
-    cab.addActor(new St.Label({
-      text: paradas + (paradas === 1 ? ' parada' : ' paradas') + ' de ' + this.sesiones.length,
-      style: 'color:' + TENUE + '; font-size:0.9em;',
-    }));
-    this.menu.addMenuItem(cab);
-
     for (const s of this.sesiones) {
-      const [texto, color, cuenta] = ESTADOS[s.clave];
+      const [texto, color] = ESTADOS[s.clave];
       const item = new PopupMenu.PopupBaseMenuItem();
-      const fila = new St.BoxLayout({ style: 'spacing:10px; min-width:340px;' });
-      fila.add_child(new St.Label({ text: '●', y_align: Clutter.ActorAlign.CENTER, style: 'color:' + color + '; font-size:1.1em;' }));
-      const col = new St.BoxLayout({ vertical: true });
-      col.add_child(new St.Label({ text: this.titulo(s), style: 'color:' + TEXTO + ';' + (cuenta ? ' font-weight:bold;' : '') }));
-      const carpeta = (s.cwd || '').split('/').filter(Boolean).pop() || s.cwd;
-      col.add_child(new St.Label({
-        text: carpeta + ' · ' + texto + ' · ' + hace(s.desde),
-        style: 'color:' + (cuenta ? color : TENUE) + '; font-size:0.85em;',
-      }));
+      item.actor.add_style_class_name('mc-item');
+      const fila = new St.BoxLayout({ style_class: 'mc-fila', x_expand: true });
+      fila.add_child(new St.Label({ style_class: 'mc-punto ' + color, text: '●', y_align: Clutter.ActorAlign.CENTER }));
+      const col = new St.BoxLayout({ vertical: true, x_expand: true });
+      col.add_child(new St.Label({ style_class: 'mc-titulo', text: s.nombre }));
+      col.add_child(new St.Label({ style_class: 'mc-sub', text: s.carpeta + ' · ' + hace(s.desde) }));
       fila.add_child(col);
-      item.addActor(fila);
+      fila.add_child(new St.Label({ style_class: 'mc-estado ' + color, text: texto, y_align: Clutter.ActorAlign.CENTER }));
+      item.addActor(fila, { expand: true, span: -1 });
       item.connect('activate', () => this.ir(s));
       this.menu.addMenuItem(item);
     }
   }
 
+  // Alacritty/xterm/kitty exportan el WINDOWID de X de su ventana. Zed (terminal integrada) pone uno
+  // propio que no es de X: ahí se busca la ventana del proceso dueño de la terminal cuyo título
+  // nombra la carpeta del proyecto (Zed titula «mi_proyecto — archivo»). La pestaña dentro de Zed
+  // no se puede elegir desde afuera.
   ir(s) {
-    const id = parseInt(s.windowId, 10);
-    if (!id) return;
-    Util.spawn(['wmctrl', '-i', '-a', '0x' + id.toString(16)]);
+    Util.spawnCommandLineAsyncIO('', (stdout, stderr, code) => {
+      if (code !== 0) return;
+      const ventanas = [];
+      for (const linea of stdout.split('\n')) {
+        const m = /^(0x[0-9a-f]+)\s+(-?\d+)\s+(\d+)\s+\S+\s+(.*)$/i.exec(linea);
+        if (m && m[2] !== '-1') ventanas.push({ id: parseInt(m[1], 16), pid: parseInt(m[3], 10), titulo: m[4] });
+      }
+      const destino = elegirVentana(s, ventanas);
+      if (destino) Util.spawn(['wmctrl', '-i', '-a', '0x' + destino.toString(16)]);
+    }, { argv: ['wmctrl', '-lp'] });
   }
 
   on_applet_clicked() {

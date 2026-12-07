@@ -1,0 +1,60 @@
+/* Sin fondo de hover/activo detrás del chip: el chip ya es el botón */
+.mc-applet,
+.mc-applet:hover,
+.mc-applet:checked,
+.mc-applet:highlight,
+.mc-applet:active {
+  background: none;
+  background-color: transparent;
+  background-gradient-direction: none;
+  background-image: none;
+  box-shadow: none;
+  border: none;
+  padding: 3px 6px;
+}
+
+.mc-chip {
+  background-color: #1b1b1d;
+  border: 1px solid rgba(230, 230, 230, 0.75);
+  border-radius: 6px;
+  padding: 1px 10px;
+  spacing: 8px;
+}
+.mc-applet:hover .mc-chip,
+.mc-applet:checked .mc-chip { background-color: #26262a; }
+.mc-nombre { color: #e6e6e6; font-weight: bold; }
+.mc-tenue { color: #9a9a9f; }
+
+/* Contador: verde = ninguna parada, ámbar = hay paradas */
+.mc-badge {
+  color: #ffffff;
+  font-weight: bold;
+  border-radius: 9px;
+  padding: 0 7px;
+  background-color: #3f9a4b;
+}
+.mc-badge.mc-hay { background-color: #d98a2b; }
+
+.mc-menu {
+  background-color: #1b1b1d;
+  border: 1px solid rgba(230, 230, 230, 0.75);
+  border-radius: 6px;
+  padding: 6px 0;
+  color: #e6e6e6;
+  min-width: 36em;
+}
+.mc-item { padding: 8px 16px; }
+.mc-item:active,
+.mc-item:hover { background-color: #2a2a2e; }
+.mc-fila { spacing: 12px; }
+.mc-punto { font-size: 1.1em; }
+.mc-titulo { color: #e6e6e6; font-weight: bold; }
+.mc-sub { color: #9a9a9f; font-size: 0.85em; }
+.mc-estado { font-size: 0.9em; font-weight: bold; }
+.mc-vacio { color: #9a9a9f; padding: 8px 16px; }
+
+/* Colores por estado: verde ok, gris parada, ámbar te espera, rojo urgente */
+.mc-verde { color: #57c36a; }
+.mc-gris { color: #a0a0a6; }
+.mc-ambar { color: #e0a340; }
+.mc-rojo { color: #ef5f57; }
