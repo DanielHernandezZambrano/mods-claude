@@ -61,3 +61,16 @@
 .mc-gris { color: #a0a0a6; }
 .mc-ambar { color: #e0a340; }
 .mc-rojo { color: #ef5f57; }
+
+/* Rol de la sesión (mod orquestador-worker): colores propios, que no se confundan con los de estado */
+.mc-linea { spacing: 8px; }
+.mc-rol {
+  font-size: 0.8em;
+  border-radius: 8px;
+  padding: 0 7px;
+  border: 1px solid rgba(230, 230, 230, 0.35);
+}
+.mc-rol-normal { color: #9a9a9f; }
+.mc-rol-worker { color: #6cc4e8; border-color: rgba(108, 196, 232, 0.6); }
+.mc-rol-orq { color: #b99cf0; border-color: rgba(185, 156, 240, 0.6); }
+.mc-rol-sin { color: #ffffff; border-color: rgba(255, 255, 255, 0.75); }

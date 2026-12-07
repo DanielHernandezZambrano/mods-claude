@@ -2,7 +2,8 @@
 // con todas. La lista sale del registro propio de Claude (~/.claude/sessions/<pid>.json: todas las
 // sesiones interactivas, con o sin el mod, con status busy/waiting/idle y waitingFor). Si la sesión
 // corre el mod monitor-terminales, ~/.claude/state/monitor-terminales/<pid>.json agrega si la espera
-// es una pregunta o un plan, si se cortó por error y si todavía no empezó.
+// es una pregunta o un plan, si se cortó por error y si todavía no empezó. El rol sale de la marca del
+// mod orquestador-worker (~/.claude/state/orquestador-worker/<sessionId>).
 // Click en una fila → enfoca esa terminal (wmctrl con el WINDOWID de la sesión).
 
 const Applet = imports.ui.applet;
@@ -18,6 +19,7 @@ const ByteArray = imports.byteArray;
 const HOME = GLib.get_home_dir();
 const REGISTRO = HOME + '/.claude/sessions';
 const EXTRAS = HOME + '/.claude/state/monitor-terminales';
+const ROLES = HOME + '/.claude/state/orquestador-worker';
 // Los cambios de estado llegan al instante por FileMonitor; el timer solo revisa /proc (procesos que
 // murieron sin avisar, shells de fondo) y refresca el «hace X min»
 const CADA_MS = 3000;
@@ -34,6 +36,19 @@ const ESTADOS = {
   fondo: ['Shell de fondo', 'mc-verde', false],
   trabajando: ['Trabajando', 'mc-verde', false],
 };
+
+// rol → [texto, clase]. Sin marca (o vacía, de versiones viejas de /sin-rol) la sesión es normal
+const ROL = {
+  normal: ['Normal', 'mc-rol-normal'],
+  worker: ['🔧 Worker', 'mc-rol-worker'],
+  orquestador: ['🎼 Orquestador', 'mc-rol-orq'],
+  'sin-rol': ['⚡ Sin rol', 'mc-rol-sin'],
+};
+
+function rolDe(sessionId) {
+  const marca = sessionId ? (leerTexto(ROLES + '/' + sessionId) || '').trim() : '';
+  return marca !== 'normal' && Object.prototype.hasOwnProperty.call(ROL, marca) ? marca : 'normal';
+}
 
 function leerTexto(path) {
   try {
@@ -172,7 +187,7 @@ class MonitorClaude extends Applet.Applet {
 
     this.monitores = [];
     this.rebote = 0;
-    for (const dir of [REGISTRO, EXTRAS]) {
+    for (const dir of [REGISTRO, EXTRAS, ROLES]) {
       try {
         GLib.mkdir_with_parents(dir, 0o700);
         const mon = Gio.File.new_for_path(dir).monitor_directory(Gio.FileMonitorFlags.NONE, null);
@@ -213,6 +228,7 @@ class MonitorClaude extends Applet.Applet {
         windowId: (extra && extra.windowId) || windowIdDe(s.pid),
         desde: s.statusUpdatedAt || s.updatedAt || s.startedAt,
         clave,
+        rol: rolDe(s.sessionId),
       });
     }
     // Los archivos del mod de sesiones que ya no existen
@@ -241,7 +257,7 @@ class MonitorClaude extends Applet.Applet {
     else this.badge.remove_style_class_name('mc-hay');
     this.resumen.set_text((paradas === 1 ? 'parada' : 'paradas') + ' · ' + sesiones.length + (sesiones.length === 1 ? ' terminal' : ' terminales'));
 
-    const firma = JSON.stringify(sesiones.map(s => [s.pid, s.clave, s.nombre, hace(s.desde)]));
+    const firma = JSON.stringify(sesiones.map(s => [s.pid, s.clave, s.rol, s.nombre, hace(s.desde)]));
     if (firma !== this.firma) {
       this.firma = firma;
       this.armarMenu();
@@ -257,7 +273,11 @@ class MonitorClaude extends Applet.Applet {
       const fila = new St.BoxLayout({ style_class: 'mc-fila', x_expand: true });
       fila.add_child(new St.Label({ style_class: 'mc-punto ' + color, text: '●', y_align: Clutter.ActorAlign.CENTER }));
       const col = new St.BoxLayout({ vertical: true, x_expand: true });
-      col.add_child(new St.Label({ style_class: 'mc-titulo', text: s.nombre }));
+      const linea = new St.BoxLayout({ style_class: 'mc-linea' });
+      linea.add_child(new St.Label({ style_class: 'mc-titulo', text: s.nombre, y_align: Clutter.ActorAlign.CENTER }));
+      const [rolTexto, rolClase] = ROL[s.rol];
+      linea.add_child(new St.Label({ style_class: 'mc-rol ' + rolClase, text: rolTexto, y_align: Clutter.ActorAlign.CENTER }));
+      col.add_child(linea);
       col.add_child(new St.Label({ style_class: 'mc-sub', text: s.carpeta + ' · ' + hace(s.desde) }));
       fila.add_child(col);
       fila.add_child(new St.Label({ style_class: 'mc-estado ' + color, text: texto, y_align: Clutter.ActorAlign.CENTER }));
