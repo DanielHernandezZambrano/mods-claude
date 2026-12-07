@@ -1,0 +1,7 @@
+{
+  "uuid": "monitor-claude@dani",
+  "name": "Monitor de terminales Claude",
+  "description": "Lista las sesiones de Claude Code abiertas, cuenta las que están paradas esperándote y lleva a su terminal. Lo alimenta el mod monitor-terminales.",
+  "icon": "utilities-terminal",
+  "max-instances": 1
+}
