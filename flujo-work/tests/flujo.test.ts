@@ -1,5 +1,5 @@
 import { expect, mock, test } from 'claude-code/testing'
-import { adviceFor, aliasesDePush, commitConCoautor, cuentaParaProtocolo, escriturasBash, esPush, isEditAllowed, pasoPlan, reglas } from '../hooks/register.ts'
+import { adviceFor, aliasesDePush, commitConCoautor, cuentaParaProtocolo, escriturasBash, esPush, isEditAllowed, pasoPlan, reglas, sinProtocolo } from '../hooks/register.ts'
 
 const BASE = { started: true, disabled: false, planApproved: true, justCommitted: null }
 
@@ -170,14 +170,21 @@ test('cuentaParaProtocolo: lo tipeado y el mensaje de orquestador-worker, no los
   expect(cuentaParaProtocolo({ kind: 'bridge' })).toBe(false)
 })
 
-test('con rol orquestador: sin protocolo, sin reglas de fases y sin bloqueo por plan', async ($, on) => {
+test('sinProtocolo: orquestador y sin-rol se saltean el flujo; worker y normal no', () => {
+  expect(sinProtocolo('orquestador')).toBe(true)
+  expect(sinProtocolo('sin-rol')).toBe(true)
+  expect(sinProtocolo('worker')).toBe(false)
+  expect(sinProtocolo('')).toBe(false)
+})
+
+for (const rol of ['orquestador', 'sin-rol']) test('con rol ' + rol + ': sin protocolo, sin reglas de fases y sin bloqueo por plan', async ($, on) => {
   mock.store(on)
   mock.env(on, { HOME: '/home/dani-h' })
   on('session.start', (_$, e) => ({ cwd: e.cwd }))
   on('session.id', () => ({ value: 's9' }))
   on('session.cwd', () => ({ value: '/home/dani-h/work/coresa_core' }))
   on('fs.read', (_$, e) => {
-    if (String((e as unknown as { path: string }).path) === '/home/dani-h/.claude/state/orquestador-worker/s9') return { value: 'orquestador' } as never
+    if (String((e as unknown as { path: string }).path) === '/home/dani-h/.claude/state/orquestador-worker/s9') return { value: rol } as never
     throw new Error('ENOENT')
   })
   on('process.run', (_$, e) => {

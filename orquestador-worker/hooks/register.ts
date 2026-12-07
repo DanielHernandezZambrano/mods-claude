@@ -3,8 +3,11 @@ import type { EngineInterface, Register } from 'claude-code'
 // Dos sesiones sobre el mismo repo (el método de Dani):
 //   /orquestador: lee, revisa, mantiene los Google Docs del plan y baja sus copias; no toca código ni git
 //   /worker:      hace todo lo del repo; lee las copias de los Docs y nunca las edita (ni los Docs)
+//   /sin-rol:     la sesión con poderes: sin rol, sin bloqueos y sin el protocolo de flujo-work
+// Sin ningún comando la sesión es «normal»: sin rol, pero con el protocolo de flujo-work.
 // La config de cada repo vive en <repo>/.claude/equipo.md (frontmatter + texto libre).
-// El rol se publica en ~/.claude/state/orquestador-worker/<sesión> para que flujo-work lo lea.
+// La marca ~/.claude/state/orquestador-worker/<sesión> dice orquestador, worker o sin-rol (sin archivo,
+// o vacío en las marcas viejas = normal). La leen flujo-work y el applet de monitor-terminales.
 // Las reglas del rol entran como context de prompt.submit (prompt.compose está bypasseado para tier user).
 
 export type Rol = 'orquestador' | 'worker'
@@ -12,6 +15,7 @@ export type Rol = 'orquestador' | 'worker'
 export type Equipo = { proyecto: string; copias: string; ramaBase: string; texto: string }
 
 const ETIQUETA: Record<Rol, string> = { orquestador: '🎼 Orquestador', worker: '🔧 Worker' }
+const SIN_ROL = '⚡ Sin rol'
 
 // Las tools de Google que escriben: solo el orquestador las usa
 const GOOGLE_ESCRIBE = /^mcp__.*Google_(?:Docs|Drive|Sheets)__(?:update_doc|create_file|update_file|copy_file|trash_file|share_file|batch_update|update_values|append_values)$/
@@ -141,8 +145,9 @@ export function bloqueo(rol: Rol, e: Llamada, root: string, cwd: string, copias:
 
 // --- estado y entorno ----------------------------------------------------
 
-// inyectado: las reglas ya viajaron como context en un prompt; tokens: el contexto en ese momento
-type Estado = { rol: Rol | null; root: string; copias: string; proyecto: string; prompt: string; inyectado: boolean; tokens: number }
+// inyectado: las reglas ya viajaron como context en un prompt; tokens: el contexto en ese momento;
+// sinRol: corrió /sin-rol (sesión con poderes)
+type Estado = { rol: Rol | null; root: string; copias: string; proyecto: string; prompt: string; inyectado: boolean; tokens: number; sinRol?: boolean }
 const VACIO: Estado = { rol: null, root: '', copias: 'auditoria/docs_google', proyecto: '', prompt: '', inyectado: false, tokens: 0 }
 
 /** ¿Hay que volver a pegar las reglas? Nunca se pegaron, o el contexto cayó a menos de la mitad (compactación). */
@@ -192,13 +197,13 @@ async function leer($: EngineInterface, path: string): Promise<string | null> {
   }
 }
 
-/** Marca leída por flujo-work: el orquestador no pasa por el protocolo de fases. */
-async function publicarRol($: EngineInterface, rol: Rol | null) {
+/** Marca leída por flujo-work (el orquestador y sin-rol no pasan por el protocolo de fases) y por el monitor. */
+async function publicarRol($: EngineInterface, rol: Rol | 'sin-rol') {
   const home = (await $.env.get('HOME')) ?? ''
   if (!home) return
   const path = home + '/.claude/state/orquestador-worker/' + (await $.session.id())
   try {
-    await $.fs.write(path, rol ?? '')
+    await $.fs.write(path, rol)
   } catch {
     // sin marca, flujo-work trata la sesión como siempre
   }
@@ -245,8 +250,8 @@ export const register: Register = on => {
     for (const cmd of [
       { name: 'orquestador', description: 'Esta sesión es el orquestador: revisa lo del worker, mantiene los Docs y no toca el código', argumentHint: '<mensaje de Dani o informe del worker>' },
       { name: 'worker', description: 'Esta sesión es el worker: hace todo lo del repo, lee las copias de los Docs y nunca las edita', argumentHint: '<pedido del orquestador>' },
-      { name: 'rol', description: 'Muestra el rol de esta sesión (orquestador o worker)', immediate: true },
-      { name: 'sin-rol', description: 'Saca el rol de esta sesión y sus bloqueos', immediate: true },
+      { name: 'rol', description: 'Muestra el rol de esta sesión (normal, orquestador, worker o sin rol)', immediate: true },
+      { name: 'sin-rol', description: 'Sesión con poderes: sin rol, sin bloqueos y sin el protocolo de flujo-work', immediate: true },
     ]) {
       try {
         await $.command.register(cmd)
@@ -256,6 +261,7 @@ export const register: Register = on => {
     }
     const s = await cargar($)
     if (s.rol) $.ui.status(ETIQUETA[s.rol] + ' · ' + s.proyecto)
+    else if (s.sinRol) $.ui.status(SIN_ROL)
     return started
   })
 
@@ -264,12 +270,16 @@ export const register: Register = on => {
   on('command.run', { command: ['rol', 'sin-rol'] }, async ($, e) => {
     const s = await cargar($)
     if (e.command === 'rol') {
-      return { text: s.rol ? ETIQUETA[s.rol] + ' en ' + s.proyecto + ' (copias en ' + s.root + '/' + s.copias + '/)' : 'Sin rol: corré /orquestador o /worker.' }
+      if (s.rol) return { text: ETIQUETA[s.rol] + ' en ' + s.proyecto + ' (copias en ' + s.root + '/' + s.copias + '/)' }
+      return { text: s.sinRol ? SIN_ROL + ': sin protocolo ni bloqueos.' : 'Normal: corré /orquestador, /worker o /sin-rol.' }
     }
-    await guardar($, VACIO)
-    await publicarRol($, null)
-    $.ui.status(undefined)
-    return { text: 'Rol quitado: la sesión vuelve a ser normal.', context: ['Dani quitó el rol de orquestador/worker de esta sesión: ya no aplican esas reglas.'] }
+    await guardar($, { ...VACIO, sinRol: true })
+    await publicarRol($, 'sin-rol')
+    $.ui.status(SIN_ROL)
+    return {
+      text: SIN_ROL + ': sesión con poderes, sin bloqueos ni protocolo.',
+      context: ['Dani corrió /sin-rol: esta sesión no tiene rol de orquestador/worker ni el protocolo de flujo-work (plan obligatorio, fases); trabajá directo. Siguen valiendo: nunca push y commits sin Co-Authored-By.'],
+    }
   })
 
   // Las reglas del rol viajan como context de un prompt: cc-plugin-sec-default saltea prompt.compose

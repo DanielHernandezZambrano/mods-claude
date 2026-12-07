@@ -116,8 +116,10 @@ test('flujo: /orquestador fija el rol, manda el mensaje, bloquea y /sin-rol lo s
   await $.session.start({ cwd: ROOT, surface: 'terminal', isInteractive: true })
   const deny = async (input: unknown) => ((await $.tool.call(input as never)) as { deny?: string }).deny
 
-  // sin rol no bloquea nada
+  // la sesión normal no bloquea nada y no publica marca
   expect(await deny({ tool: 'Edit', file_path: ROOT + '/CLAUDE.md', old_string: 'a', new_string: 'b' })).toBe(undefined)
+  expect((await $.command.run({ command: 'rol' } as never)).text).toMatch(/^Normal/)
+  expect(Object.keys(escritos)).toEqual([])
 
   const r = await $.command.run({ command: 'orquestador', args: 'revisá el informe' } as never)
   expect(r.text).toMatch(/🎼 Orquestador activo en Coresa Core/)
@@ -146,9 +148,15 @@ test('flujo: /orquestador fija el rol, manda el mensaje, bloquea y /sin-rol lo s
   expect(contextos[4]!.join('\n')).toMatch(/ROL ORQUESTADOR/)
 
   expect((await $.command.run({ command: 'rol' } as never)).text).toMatch(/Orquestador en Coresa Core/)
-  await $.command.run({ command: 'sin-rol' } as never)
-  expect(escritos['/home/dani-h/.claude/state/orquestador-worker/s1']).toBe('')
+  const sin = await $.command.run({ command: 'sin-rol' } as never)
+  expect(sin.text).toMatch(/⚡ Sin rol/)
+  expect((sin.context ?? []).join('\n')).toMatch(/sin-rol/)
+  expect(escritos['/home/dani-h/.claude/state/orquestador-worker/s1']).toBe('sin-rol')
   expect(await deny({ tool: 'Edit', file_path: ROOT + '/CLAUDE.md', old_string: 'a', new_string: 'b' })).toBe(undefined)
+  expect((await $.command.run({ command: 'rol' } as never)).text).toMatch(/Sin rol: sin protocolo/)
+  // /worker pisa la marca
+  await $.command.run({ command: 'worker', args: 'x' } as never)
+  expect(escritos['/home/dani-h/.claude/state/orquestador-worker/s1']).toBe('worker')
 })
 
 test('un comando que choca no impide registrar los demás', async ($, on) => {

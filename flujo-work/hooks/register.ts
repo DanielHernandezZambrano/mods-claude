@@ -191,7 +191,8 @@ async function rootOf($: EngineInterface, path: string): Promise<string> {
 
 // --- convivencia con el mod orquestador-worker ---------------------------
 // El orquestador no hace fases ni commits: no pasa por el protocolo ni por el bloqueo sin plan
-// (sus límites los pone orquestador-worker). El worker sigue el flujo completo.
+// (sus límites los pone orquestador-worker). /sin-rol es la sesión con poderes: tampoco. El worker
+// y la sesión normal (sin marca) siguen el flujo completo.
 
 const COMANDOS_DE_ROL = ['orquestador', 'worker', 'rol', 'sin-rol']
 const OTRO_MOD = 'orquestador-worker'
@@ -200,6 +201,11 @@ const OTRO_MOD = 'orquestador-worker'
 export function cuentaParaProtocolo(origin: { kind: string; name?: string }, comando?: string): boolean {
   if (comando && COMANDOS_DE_ROL.includes(comando)) return false
   return origin.kind === 'composer' || (origin.kind === 'plugin' && origin.name === OTRO_MOD)
+}
+
+/** ¿Esta sesión se saltea el protocolo y el bloqueo sin plan? Push y Co-Authored-By siguen igual. */
+export function sinProtocolo(rol: string): boolean {
+  return rol === 'orquestador' || rol === 'sin-rol'
 }
 
 /** El rol que publicó orquestador-worker para esta sesión ('' si no hay). */
@@ -309,13 +315,13 @@ export const register: Register = on => {
     if (s.justCommitted) await save($, { ...s, justCommitted: null })
     if (s.started || s.disabled || !cuentaParaProtocolo(e.origin as { kind: string; name?: string }, e.command?.name)) return next(e)
     await save($, { ...s, started: true, justCommitted: null })
-    if ((await rolDeSesion($)) === 'orquestador') return next(e)
+    if (sinProtocolo(await rolDeSesion($))) return next(e)
     return next({ ...e, context: [...(e.context ?? []), await buildProtocol($)] })
   })
 
   on('prompt.compose', async ($, e, next) => {
     const composed = await next(e)
-    if ((await load($)).disabled || (await rolDeSesion($)) === 'orquestador') return composed
+    if ((await load($)).disabled || sinProtocolo(await rolDeSesion($))) return composed
     return { sections: [...composed.sections, { id: 'flujo-work:reglas', text: reglas(await esRepoGit($)), scope: 'session' as const }] }
   })
 
@@ -344,7 +350,7 @@ export const register: Register = on => {
     const s = await load($)
     const path = String((e as unknown as Record<string, unknown>).file_path ?? (e as unknown as Record<string, unknown>).notebook_path ?? '')
     if (s.disabled || s.planApproved || isEditAllowed(path, await rootOf($, path))) return next(e)
-    if ((await rolDeSesion($)) === 'orquestador') return next(e)
+    if (sinProtocolo(await rolDeSesion($))) return next(e)
     return { deny: SIN_PLAN }
   })
 
@@ -358,7 +364,7 @@ export const register: Register = on => {
     if (esPush(e.command, aliasesPush)) {
       return { deny: 'flujo-work: los push y las escrituras en el remoto (gh pr create/merge, repo sync...) los hace Dani. Commiteá y avisale que está listo para pushear.' }
     }
-    if (!s.planApproved && (await rolDeSesion($)) !== 'orquestador') {
+    if (!s.planApproved && !sinProtocolo(await rolDeSesion($))) {
       const cwd = await $.session.cwd()
       for (const destino of escriturasBash(e.command)) {
         const abs = destino.startsWith('/') ? destino : cwd + '/' + destino
