@@ -8,7 +8,7 @@ import type { EngineInterface, Register } from 'claude-code'
 //   4. git push nunca (lo hace Dani); merge entre ramas locales, sí
 //   5. avisa cuándo conviene /clear o /compact
 
-const VAULT = '/home/dani/ob_mint'
+const VAULT = '/home/dani-h/ob_mint'
 const TOOL = 'mcp__flujo-work__cerrar_fase' as const
 const EDIT_TOOLS = ['Edit', 'Write', 'NotebookEdit'] as const
 // Siempre editables: el archivo del plan, las memorias y la bitácora local (<repo>/sesiones/)

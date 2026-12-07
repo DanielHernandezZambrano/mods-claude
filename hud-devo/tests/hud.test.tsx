@@ -12,7 +12,7 @@ test('el HUD bajo el prompt muestra modelo, contexto, uso y agentes', async ($, 
   mock.clock(on, { now: Date.parse('2098-12-31T22:00:00Z') })
   mock.store(on)
   on('session.model', () => ({ value: 'claude-opus-5-5' }))
-  on('session.cwd', () => ({ value: '/home/dani/work/control_devo' }))
+  on('session.cwd', () => ({ value: '/home/dani-h/work/control_devo' }))
   on('process.run', () => ({ value: { exitCode: 0, stdout: '## main...origin/main [ahead 1]\n', stderr: '', isStdoutTruncated: false, isStderrTruncated: false } }))
   on('session.usage', () => ({
     value: {
@@ -25,7 +25,7 @@ test('el HUD bajo el prompt muestra modelo, contexto, uso y agentes', async ($, 
   on('session.start', (_$, e) => ({ cwd: e.cwd }))
   on('agent.list', () => ({ value: [{ id: 'a1', description: 'Buscar el bug', type: 'Explore', status: 'running' }] }))
   on('ui.render', ($, e) => $.ui.resolve(e).Text({ children: ['? for shortcuts'] }))
-  await $.session.start({ cwd: '/home/dani/work/control_devo', surface: 'terminal', isInteractive: true })
+  await $.session.start({ cwd: '/home/dani-h/work/control_devo', surface: 'terminal', isInteractive: true })
   const ui = await $.ui.mount({ plugin: 'hud-devo', surface: 'terminal', component: 'PromptHint', props: { isDraft: false, isWorking: false, hint: '? for shortcuts' } as never })
   expect(await ui.find({ type: 'Text', text: /Opus 5\.5/ })).toBeDefined()
   expect(await ui.find({ type: 'Text', text: /85%/ })).toBeDefined()

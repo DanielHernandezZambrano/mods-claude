@@ -13,8 +13,8 @@ test('adviceFor elige entre /compact y /clear', () => {
 })
 
 test('plan, memorias y bitácora siempre editables', () => {
-  const repo = '/home/dani/work/control_devo'
-  expect(isEditAllowed('/home/dani/.claude/plans/x.md', '')).toBe(true)
+  const repo = '/home/dani-h/work/control_devo'
+  expect(isEditAllowed('/home/dani-h/.claude/plans/x.md', '')).toBe(true)
   expect(isEditAllowed(repo + '/sesiones/2026-10-05.md', repo)).toBe(true)
   expect(isEditAllowed(repo + '/sesiones/2026-10-05.md', repo + '/')).toBe(true)
   expect(isEditAllowed(repo + '/app/main.py', repo)).toBe(false)
@@ -77,12 +77,12 @@ test('flujo completo: protocolo, plan, commit propio, sin push ni Co-Authored-By
   let sucio = ''
   on('session.start', (_$, e) => ({ cwd: e.cwd }))
   on('session.id', () => ({ value: 's1' }))
-  on('session.cwd', () => ({ value: '/home/dani/work/control_devo' }))
+  on('session.cwd', () => ({ value: '/home/dani-h/work/control_devo' }))
   on('process.run', (_$, e) => {
     const argv = (e as unknown as { argv: string[] }).argv.join(' ')
-    const out = argv.includes('show-toplevel') ? '/home/dani/work/control_devo'
+    const out = argv.includes('show-toplevel') ? '/home/dani-h/work/control_devo'
       : argv.includes('sesiones') ? 'sesiones/2026-10-02.md'
-      : argv.includes('Proyectos') ? '/home/dani/ob_mint/Proyectos/Devos_App.md'
+      : argv.includes('Proyectos') ? '/home/dani-h/ob_mint/Proyectos/Devos_App.md'
       : argv.includes('--get-regexp') ? 'alias.p push\nalias.st status'
       : argv.includes(' log -1') ? commit
       : argv.includes('--porcelain') ? sucio
@@ -94,7 +94,7 @@ test('flujo completo: protocolo, plan, commit propio, sin push ni Co-Authored-By
   on('prompt.submit', (_$, e) => ({ text: e.text, context: e.context }))
   on('command.run', () => ({ text: 'x' }))
   on('tool.call', () => ({ result: 'ok' }))
-  await $.session.start({ cwd: '/home/dani/work/control_devo', surface: 'terminal', isInteractive: true })
+  await $.session.start({ cwd: '/home/dani-h/work/control_devo', surface: 'terminal', isInteractive: true })
   const deny = async (input: unknown) => ((await $.tool.call(input as never)) as { deny?: string }).deny
 
   // El primer mensaje lleva el protocolo con la bitácora y la nota de Obsidian
@@ -110,7 +110,7 @@ test('flujo completo: protocolo, plan, commit propio, sin push ni Co-Authored-By
   expect((second as { context?: string[] }).context ?? []).toEqual([])
 
   // Sin plan aprobado, no se edita código
-  const edit = { tool: 'Edit', file_path: '/home/dani/work/control_devo/app/x.py', old_string: 'a', new_string: 'b' }
+  const edit = { tool: 'Edit', file_path: '/home/dani-h/work/control_devo/app/x.py', old_string: 'a', new_string: 'b' }
   expect(await deny(edit)).toMatch(/plan aprobado/)
   // Tampoco por Bash; /tmp, /dev y la bitácora sí
   expect(await deny({ tool: 'Bash', command: 'sed -i s/a/b/ app/x.py' })).toMatch(/plan aprobado.*app\/x\.py/)
@@ -119,8 +119,8 @@ test('flujo completo: protocolo, plan, commit propio, sin push ni Co-Authored-By
   expect(await deny({ tool: 'Bash', command: 'echo nota >> sesiones/2026-10-16.md' })).toBe(undefined)
   expect(await deny({ tool: 'Bash', command: 'git log --format="%h > %s"' })).toBe(undefined)
   // la bitácora del repo sí; un sesiones/ del código, no
-  expect(await deny({ tool: 'Write', file_path: '/home/dani/work/control_devo/sesiones/2026-10-16.md', content: '' })).toBe(undefined)
-  expect(await deny({ tool: 'Write', file_path: '/home/dani/work/control_devo/app/sesiones/m.py', content: '' })).toMatch(/plan aprobado/)
+  expect(await deny({ tool: 'Write', file_path: '/home/dani-h/work/control_devo/sesiones/2026-10-16.md', content: '' })).toBe(undefined)
+  expect(await deny({ tool: 'Write', file_path: '/home/dani-h/work/control_devo/app/sesiones/m.py', content: '' })).toMatch(/plan aprobado/)
   await $.tool.call({ tool: 'ExitPlanMode' } as never)
   expect(await deny(edit)).toBe(undefined)
   expect(await deny({ tool: 'Bash', command: 'sed -i s/a/b/ app/x.py' })).toBe(undefined)
@@ -143,17 +143,17 @@ test('flujo completo: protocolo, plan, commit propio, sin push ni Co-Authored-By
   const cerrar = (input: Record<string, string>) => $.tool.call({ tool: 'mcp__flujo-work__cerrar_fase', resumen: 'r', ...input } as never) as Promise<{ deny?: string; result?: unknown }>
   await reloj.advance(10_000)
   commit = 'abc1234\n999'
-  expect((await cerrar({ fase: 'F1' })).deny).toMatch(/F1 sin cerrar: no veo un commit nuevo en \/home\/dani\/work\/control_devo/)
+  expect((await cerrar({ fase: 'F1' })).deny).toMatch(/F1 sin cerrar: no veo un commit nuevo en \/home\/dani-h\/work\/control_devo/)
   commit = 'abc1234\n1001'
   sucio = ' M app/x.py'
   expect(String((await cerrar({ fase: 'F1' })).result)).toMatch(/F1 registrada \(commit abc1234; ojo: quedaron cambios sin commitear/)
-  expect(await deny({ tool: 'Write', file_path: '/home/dani/work/control_devo/app/y.py', content: '' })).toBe(undefined)
+  expect(await deny({ tool: 'Write', file_path: '/home/dani-h/work/control_devo/app/y.py', content: '' })).toBe(undefined)
   // el mismo commit no cierra la fase siguiente; sin_commit sí, con su motivo
   sucio = ''
   expect((await cerrar({ fase: 'F2' })).deny).toMatch(/F2 sin cerrar/)
   expect(String((await cerrar({ fase: 'F2', sin_commit: 'el mod no tiene git' })).result)).toMatch(/F2 registrada \(sin commit: el mod no tiene git\)/)
   commit = 'def5678\n1020'
-  expect(String((await cerrar({ fase: 'F3', repo: '/home/dani/work/otro' })).result)).toMatch(/F3 registrada \(commit def5678\)/)
+  expect(String((await cerrar({ fase: 'F3', repo: '/home/dani-h/work/otro' })).result)).toMatch(/F3 registrada \(commit def5678\)/)
 
   // Con /sin-protocolo el push pasa, el Co-Authored-By sigue rechazado
   await $.command.run({ command: 'sin-protocolo' })
@@ -172,17 +172,17 @@ test('cuentaParaProtocolo: lo tipeado y el mensaje de orquestador-worker, no los
 
 test('con rol orquestador: sin protocolo, sin reglas de fases y sin bloqueo por plan', async ($, on) => {
   mock.store(on)
-  mock.env(on, { HOME: '/home/dani' })
+  mock.env(on, { HOME: '/home/dani-h' })
   on('session.start', (_$, e) => ({ cwd: e.cwd }))
   on('session.id', () => ({ value: 's9' }))
-  on('session.cwd', () => ({ value: '/home/dani/work/coresa_core' }))
+  on('session.cwd', () => ({ value: '/home/dani-h/work/coresa_core' }))
   on('fs.read', (_$, e) => {
-    if (String((e as unknown as { path: string }).path) === '/home/dani/.claude/state/orquestador-worker/s9') return { value: 'orquestador' } as never
+    if (String((e as unknown as { path: string }).path) === '/home/dani-h/.claude/state/orquestador-worker/s9') return { value: 'orquestador' } as never
     throw new Error('ENOENT')
   })
   on('process.run', (_$, e) => {
     const argv = (e as unknown as { argv: string[] }).argv.join(' ')
-    const out = argv.includes('show-toplevel') ? '/home/dani/work/coresa_core' : ''
+    const out = argv.includes('show-toplevel') ? '/home/dani-h/work/coresa_core' : ''
     return { value: { exitCode: 0, stdout: out, stderr: '', isStdoutTruncated: false, isStderrTruncated: false } }
   })
   on('tool.register', () => ({ value: undefined }) as never)
@@ -190,14 +190,14 @@ test('con rol orquestador: sin protocolo, sin reglas de fases y sin bloqueo por 
   on('prompt.submit', (_$, e) => ({ text: e.text, context: e.context }))
   on('prompt.compose', () => ({ sections: [] }))
   on('tool.call', () => ({ result: 'ok' }))
-  await $.session.start({ cwd: '/home/dani/work/coresa_core', surface: 'terminal', isInteractive: true })
+  await $.session.start({ cwd: '/home/dani-h/work/coresa_core', surface: 'terminal', isInteractive: true })
   const deny = async (input: unknown) => ((await $.tool.call(input as never)) as { deny?: string }).deny
 
   const first = await $.prompt.submit({ text: 'hola', wait: false, origin: { kind: 'composer' } } as never)
   expect((first as { context?: string[] }).context ?? []).toEqual([])
   const compuesto = await $.prompt.compose({ model: 'm', promptModel: 'm', surfaces: [], tools: [], outputStyle: null, traits: [] } as never)
   expect(JSON.stringify(compuesto)).not.toMatch(/flujo-work:reglas/)
-  expect(await deny({ tool: 'Write', file_path: '/home/dani/work/coresa_core/auditoria/docs_google/plan.md', content: '' })).toBe(undefined)
+  expect(await deny({ tool: 'Write', file_path: '/home/dani-h/work/coresa_core/auditoria/docs_google/plan.md', content: '' })).toBe(undefined)
   expect(await deny({ tool: 'Bash', command: 'mv auditoria/docs_google/plan.md auditoria/docs_google/historial/p.md > /dev/null' })).toBe(undefined)
   // push y Co-Authored-By siguen bloqueados
   expect(await deny({ tool: 'Bash', command: 'git push' })).toMatch(/los hace Dani/)
@@ -219,7 +219,7 @@ test('fuera de un repo git: el protocolo no pide commits', async ($, on) => {
   mock.store(on)
   on('session.start', (_$, e) => ({ cwd: e.cwd }))
   on('session.id', () => ({ value: 's7' }))
-  on('session.cwd', () => ({ value: '/home/dani/work/consultas-sap-wms' }))
+  on('session.cwd', () => ({ value: '/home/dani-h/work/consultas-sap-wms' }))
   on('process.run', (_$, e) => {
     const argv = (e as unknown as { argv: string[] }).argv.join(' ')
     // git rev-parse falla: no es un repo
@@ -232,7 +232,7 @@ test('fuera de un repo git: el protocolo no pide commits', async ($, on) => {
   on('prompt.submit', (_$, e) => ({ text: e.text, context: e.context }))
   on('prompt.compose', () => ({ sections: [] }))
   on('tool.call', () => ({ result: 'ok' }))
-  await $.session.start({ cwd: '/home/dani/work/consultas-sap-wms', surface: 'terminal', isInteractive: true })
+  await $.session.start({ cwd: '/home/dani-h/work/consultas-sap-wms', surface: 'terminal', isInteractive: true })
 
   const first = await $.prompt.submit({ text: 'hola', wait: false, origin: { kind: 'composer' } } as never)
   const ctx = (first as { context?: string[] }).context?.join('\n') ?? ''

@@ -3,7 +3,7 @@ import type { EngineInterface, Register } from 'claude-code'
 // Avisa (sonido + notificación de escritorio) cuando la sesión queda esperando a Dani:
 // terminó el turno, o pide permiso / hace una pregunta. Nunca mientras hay agentes laburando.
 
-const SONIDOS = '/home/dani/mods/aviso-fin/sonidos'
+const SONIDOS = '/home/dani-h/mods/aviso-fin/sonidos'
 const VIVOS = new Set(['pending', 'running', 'waiting'])
 const ANTIREBOTE_MS = 15000
 // tool.check da «ask» antes de que el modo lo resuelva: en modo auto/plan lo aprueba el clasificador

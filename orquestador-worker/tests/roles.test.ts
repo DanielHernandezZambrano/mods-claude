@@ -1,7 +1,7 @@
 import { expect, mock, test } from 'claude-code/testing'
 import { armarPrompt, bloqueo, hayQueInyectar, edicionPermitida, escriturasBash, gitQueEscribe, parseEquipo } from '../hooks/register.ts'
 
-const ROOT = '/home/dani/work/coresa_core'
+const ROOT = '/home/dani-h/work/coresa_core'
 const COPIAS = 'auditoria/docs_google'
 
 test('parseEquipo lee el frontmatter y usa valores por defecto', () => {
@@ -19,10 +19,10 @@ test('parseEquipo lee el frontmatter y usa valores por defecto', () => {
 test('armarPrompt junta la plantilla con la config, o avisa que falta', () => {
   const p = armarPrompt('orquestador', 'PLANTILLA', parseEquipo('---\nproyecto: P\n---\nDoc del plan: abc'), ROOT)
   expect(p).toMatch(/^PLANTILLA/)
-  expect(p).toMatch(/Carpeta de copias de los Docs: \/home\/dani\/work\/coresa_core\/auditoria\/docs_google\//)
+  expect(p).toMatch(/Carpeta de copias de los Docs: \/home\/dani-h\/work\/coresa_core\/auditoria\/docs_google\//)
   expect(p).toMatch(/Doc del plan: abc/)
   expect(p).toMatch(/🎼 Orquestador/)
-  expect(armarPrompt('worker', 'W', null, ROOT)).toMatch(/FALTA \/home\/dani\/work\/coresa_core\/\.claude\/equipo\.md/)
+  expect(armarPrompt('worker', 'W', null, ROOT)).toMatch(/FALTA \/home\/dani-h\/work\/coresa_core\/\.claude\/equipo\.md/)
 })
 
 test('edicionPermitida: el orquestador solo en las copias, el worker en todo menos las copias', () => {
@@ -36,8 +36,8 @@ test('edicionPermitida: el orquestador solo en las copias, el worker en todo men
   expect(edicionPermitida('worker', codigo, ROOT, COPIAS)).toBe(true)
   expect(edicionPermitida('worker', copia, ROOT, COPIAS)).toBe(false)
   // plan de modo plan y memorias, siempre
-  expect(edicionPermitida('orquestador', '/home/dani/.claude/plans/x.md', ROOT, COPIAS)).toBe(true)
-  expect(edicionPermitida('orquestador', '/home/dani/.claude/projects/p/memory/m.md', ROOT, COPIAS)).toBe(true)
+  expect(edicionPermitida('orquestador', '/home/dani-h/.claude/plans/x.md', ROOT, COPIAS)).toBe(true)
+  expect(edicionPermitida('orquestador', '/home/dani-h/.claude/projects/p/memory/m.md', ROOT, COPIAS)).toBe(true)
   // .claude/ del repo no es «propio»
   expect(edicionPermitida('orquestador', ROOT + '/.claude/equipo.md', ROOT, COPIAS)).toBe(false)
 })
@@ -83,7 +83,7 @@ test('bloqueo por rol', () => {
 test('flujo: /orquestador fija el rol, manda el mensaje, bloquea y /sin-rol lo saca', async ($, on) => {
   const reloj = mock.clock(on, { now: 1_000 })
   mock.store(on)
-  mock.env(on, { HOME: '/home/dani' })
+  mock.env(on, { HOME: '/home/dani-h' })
   on('ui.status', () => ({ value: undefined }) as never)
   const escritos: Record<string, string> = {}
   const enviados: string[] = []
@@ -123,7 +123,7 @@ test('flujo: /orquestador fija el rol, manda el mensaje, bloquea y /sin-rol lo s
   expect(r.text).toMatch(/🎼 Orquestador activo en Coresa Core/)
   await reloj.advance(10)
   expect(enviados).toEqual(['revisá el informe'])
-  expect(escritos['/home/dani/.claude/state/orquestador-worker/s1']).toBe('orquestador')
+  expect(escritos['/home/dani-h/.claude/state/orquestador-worker/s1']).toBe('orquestador')
   expect(await deny({ tool: 'Edit', file_path: ROOT + '/CLAUDE.md', old_string: 'a', new_string: 'b' })).toMatch(/no edita el repo/)
   expect(await deny({ tool: 'Write', file_path: ROOT + '/auditoria/docs_google/plan.md', content: '' })).toBe(undefined)
 
@@ -147,7 +147,7 @@ test('flujo: /orquestador fija el rol, manda el mensaje, bloquea y /sin-rol lo s
 
   expect((await $.command.run({ command: 'rol' } as never)).text).toMatch(/Orquestador en Coresa Core/)
   await $.command.run({ command: 'sin-rol' } as never)
-  expect(escritos['/home/dani/.claude/state/orquestador-worker/s1']).toBe('')
+  expect(escritos['/home/dani-h/.claude/state/orquestador-worker/s1']).toBe('')
   expect(await deny({ tool: 'Edit', file_path: ROOT + '/CLAUDE.md', old_string: 'a', new_string: 'b' })).toBe(undefined)
 })
 

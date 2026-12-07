@@ -12,7 +12,7 @@ test('primeraLinea saca markdown y recorta', () => {
 
 test('al terminar el turno principal suena y notifica', async ($, on) => {
   const corridas: string[][] = []
-  on('session.cwd', () => ({ value: '/home/dani/work/control_devo' }))
+  on('session.cwd', () => ({ value: '/home/dani-h/work/control_devo' }))
   on('turn.complete', e => ({ text: 'x' }))
   on('agent.list', () => ({ value: [] }))
   on('process.run', (_$, e) => (corridas.push([...e.argv]), ok))
@@ -24,12 +24,12 @@ test('al terminar el turno principal suena y notifica', async ($, on) => {
 
 test('dentro de un repo la notificación dice el nombre del repo', async ($, on) => {
   const corridas: string[][] = []
-  on('session.cwd', () => ({ value: '/home/dani/work/control_devo/app/sub' }))
+  on('session.cwd', () => ({ value: '/home/dani-h/work/control_devo/app/sub' }))
   on('turn.complete', () => ({ text: 'x' }))
   on('agent.list', () => ({ value: [] }))
   on('process.run', (_$, e) => {
     corridas.push([...e.argv])
-    return e.argv.includes('--show-toplevel') ? { value: { ...ok.value, stdout: '/home/dani/work/control_devo\n' } } : ok
+    return e.argv.includes('--show-toplevel') ? { value: { ...ok.value, stdout: '/home/dani-h/work/control_devo\n' } } : ok
   })
   await $.turn.complete(fin)
   expect(corridas.at(-1)).toContain('Claude terminó · control_devo')
@@ -37,7 +37,7 @@ test('dentro de un repo la notificación dice el nombre del repo', async ($, on)
 
 test('fuera de un repo la notificación dice la tarea, recortada', async ($, on) => {
   const corridas: string[][] = []
-  on('session.cwd', () => ({ value: '/home/dani/work' }))
+  on('session.cwd', () => ({ value: '/home/dani-h/work' }))
   on('session.messages', () => ({ value: [{ role: 'user', text: 'como apago el bloqueo del mod malvado este que evita los commits?', toolUses: [] }] }) as never)
   on('turn.complete', () => ({ text: 'x' }))
   on('agent.list', () => ({ value: [] }))
