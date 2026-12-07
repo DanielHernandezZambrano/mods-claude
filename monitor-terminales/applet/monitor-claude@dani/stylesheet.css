@@ -63,7 +63,9 @@
 .mc-rojo { color: #ef5f57; }
 
 /* Rol de la sesión (mod orquestador-worker): colores propios, que no se confundan con los de estado */
-.mc-linea { spacing: 8px; }
+/* Columnas fijas: los tags de rol alineados entre sí y el estado pegado a la derecha */
+.mc-col-rol { min-width: 9.5em; }
+.mc-col-estado { min-width: 8.5em; }
 .mc-rol {
   font-size: 0.8em;
   border-radius: 8px;

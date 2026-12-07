@@ -273,14 +273,17 @@ class MonitorClaude extends Applet.Applet {
       const fila = new St.BoxLayout({ style_class: 'mc-fila', x_expand: true });
       fila.add_child(new St.Label({ style_class: 'mc-punto ' + color, text: '●', y_align: Clutter.ActorAlign.CENTER }));
       const col = new St.BoxLayout({ vertical: true, x_expand: true });
-      const linea = new St.BoxLayout({ style_class: 'mc-linea' });
-      linea.add_child(new St.Label({ style_class: 'mc-titulo', text: s.nombre, y_align: Clutter.ActorAlign.CENTER }));
-      const [rolTexto, rolClase] = ROL[s.rol];
-      linea.add_child(new St.Label({ style_class: 'mc-rol ' + rolClase, text: rolTexto, y_align: Clutter.ActorAlign.CENTER }));
-      col.add_child(linea);
+      col.add_child(new St.Label({ style_class: 'mc-titulo', text: s.nombre }));
       col.add_child(new St.Label({ style_class: 'mc-sub', text: s.carpeta + ' · ' + hace(s.desde) }));
       fila.add_child(col);
-      fila.add_child(new St.Label({ style_class: 'mc-estado ' + color, text: texto, y_align: Clutter.ActorAlign.CENTER }));
+      // Rol y estado en columnas de ancho fijo: los tags quedan alineados uno abajo del otro
+      const [rolTexto, rolClase] = ROL[s.rol];
+      const colRol = new St.BoxLayout({ style_class: 'mc-col-rol', y_align: Clutter.ActorAlign.CENTER });
+      colRol.add_child(new St.Label({ style_class: 'mc-rol ' + rolClase, text: rolTexto, y_align: Clutter.ActorAlign.CENTER }));
+      fila.add_child(colRol);
+      const colEstado = new St.BoxLayout({ style_class: 'mc-col-estado', y_align: Clutter.ActorAlign.CENTER });
+      colEstado.add_child(new St.Label({ style_class: 'mc-estado ' + color, text: texto, x_expand: true, x_align: Clutter.ActorAlign.END, y_align: Clutter.ActorAlign.CENTER }));
+      fila.add_child(colEstado);
       item.addActor(fila, { expand: true, span: -1 });
       item.connect('activate', () => this.ir(s));
       this.menu.addMenuItem(item);
