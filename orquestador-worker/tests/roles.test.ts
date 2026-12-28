@@ -111,7 +111,6 @@ test('flujo: /orquestador fija el rol, manda el mensaje, bloquea y /sin-rol lo s
   })
   let tokens = 50_000
   on('session.usage', () => ({ value: { startedAt: 0, context: { tokens, window: 200_000 }, rateLimits: [] } }) as never)
-  on('session.compact', (_$, e) => ({ messages: e.messages }) as never)
   on('tool.call', () => ({ result: 'ok' }))
   await $.session.start({ cwd: ROOT, surface: 'terminal', isInteractive: true })
   const deny = async (input: unknown) => ((await $.tool.call(input as never)) as { deny?: string }).deny
@@ -136,16 +135,10 @@ test('flujo: /orquestador fija el rol, manda el mensaje, bloquea y /sin-rol lo s
   await $.prompt.submit({ text: 'seguí' })
   expect(contextos[1]!.join('\n')).not.toMatch(/ROL ORQUESTADOR/)
 
-  // después de compactar se vuelven a pegar: por el evento session.compact…
-  await $.session.compact({ trigger: 'manual', messages: [{ role: 'user', text: 'resumen', toolUses: [] }] } as never)
-  await $.prompt.submit({ text: 'otra' })
-  expect(contextos[2]!.join('\n')).toMatch(/ROL ORQUESTADOR/)
-  // …o, si ese evento no llega, porque el contexto cayó a menos de la mitad
-  await $.prompt.submit({ text: 'una más' })
-  expect(contextos[3]!.join('\n')).not.toMatch(/ROL ORQUESTADOR/)
+  // después de compactar (el contexto cae a menos de la mitad) se vuelven a pegar
   tokens = 20_000
   await $.prompt.submit({ text: 'tras compactar' })
-  expect(contextos[4]!.join('\n')).toMatch(/ROL ORQUESTADOR/)
+  expect(contextos[2]!.join('\n')).toMatch(/ROL ORQUESTADOR/)
 
   expect((await $.command.run({ command: 'rol' } as never)).text).toMatch(/Orquestador en Coresa Core/)
   const sin = await $.command.run({ command: 'sin-rol' } as never)

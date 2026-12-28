@@ -431,7 +431,8 @@ export const register: Register = on => {
   // Las reglas del rol viajan como context de un prompt: cc-plugin-sec-default saltea prompt.compose
   // en los mods de tier user, así que no pueden ir en el prompt de sistema. /orquestador y /worker
   // las mandan en el context del comando; este hook las vuelve a pegar en el primer prompt de Dani
-  // después de una compactación (el resumen las borra).
+  // después de una compactación (el resumen las borra). La detecta por la caída de tokens: el evento
+  // session.compact también lo saltean.
   on('prompt.submit', async ($, e, next) => {
     const s = await cargar($)
     if (!s.rol || e.command) return next(e)
@@ -439,16 +440,6 @@ export const register: Register = on => {
     if (!hayQueInyectar(s.inyectado, s.tokens, ahora)) return next(e)
     const r = await next({ ...e, context: [...(e.context ?? []), s.prompt] })
     if (!r.drop) await guardar($, { ...s, inyectado: true, tokens: ahora ?? 0 })
-    return r
-  })
-
-  // Si este evento llega (sec-default también lo engancha), marca que hay que volver a pegar las
-  // reglas; si lo saltean, la caída de tokens en prompt.submit cubre el mismo caso
-  on('session.compact', async ($, e, next) => {
-    const r = await next(e)
-    if (e.agentId || r.skip !== undefined) return r
-    const s = await cargar($)
-    if (s.rol) await guardar($, { ...s, inyectado: false, tokens: 0 })
     return r
   })
 

@@ -1,5 +1,5 @@
 import { expect, mock, test } from 'claude-code/testing'
-import { parseGit } from '../hooks/register.tsx'
+import { parseGit, parseShells } from '../hooks/register.tsx'
 
 test('parseGit lee rama, ahead/behind y cambios', () => {
   const g = parseGit('## staging...origin/staging [ahead 2, behind 1]\n M app/x.py\n?? nuevo.txt\n')
@@ -35,4 +35,9 @@ test('el HUD bajo el prompt muestra modelo, contexto, uso y agentes', async ($, 
   expect(await ui.find({ type: 'Text', text: /Buscar el bug/ })).toBeDefined()
   expect(await ui.find({ type: 'Text', text: /\$/ })).toBeUndefined()
   await ui.unmount()
+})
+
+test('parseShells saca el comando de los shells de Claude', () => {
+  const ps = " 12 /bin/bash -c source /h/.claude/shell-snapshots/s.sh || true && { 'eval' 'case x' ; } && eval 'npm run dev' < /dev/null && pwd -P >| /tmp/c\n 13 node mcp-server.js\n"
+  expect(parseShells(ps)).toEqual([{ id: '12', type: 'shell', label: 'npm run dev' }])
 })

@@ -24,9 +24,12 @@ type State = {
   justCommitted: string | null
   // Cuándo se cerró la fase anterior (o arrancó la sesión): cerrar_fase pide un commit posterior
   ultimoCierre: number
+  // Las reglas ya viajaron en un prompt, y el contexto (tokens) que había en ese momento
+  reglasEnviadas: boolean
+  tokens: number
 }
 
-const FRESH: State = { started: false, disabled: false, planApproved: false, planAprobadoEn: 0, justCommitted: null, ultimoCierre: 0 }
+const FRESH: State = { started: false, disabled: false, planApproved: false, planAprobadoEn: 0, justCommitted: null, ultimoCierre: 0, reglasEnviadas: false, tokens: 0 }
 
 // --- helpers puros -------------------------------------------------------
 
@@ -143,6 +146,11 @@ const RULES_SIN_GIT = [
   '- No esquives los bloqueos editando archivos por Bash (sed -i, heredocs, redirecciones).',
 ].join('\n')
 
+/** ¿Hay que mandar las reglas? Nunca viajaron, o el contexto cayó a menos de la mitad (compactación). */
+export function faltanReglas(s: { reglasEnviadas: boolean; tokens: number }, ahora: number | undefined): boolean {
+  return !s.reglasEnviadas || (ahora !== undefined && s.tokens > 0 && ahora < s.tokens / 2)
+}
+
 /** Reglas de la sesión: las de commit solo si la carpeta es un repo git. */
 export function reglas(esGit: boolean): string {
   return esGit ? RULES : RULES_SIN_GIT
@@ -168,6 +176,18 @@ const SIN_PLAN_WORKER =
 
 // --- estado por sesión en $.store ----------------------------------------
 
+// /clear cambia el id de sesión y con él el estado guardado: el último cierre sobrevive acá, para que
+// un commit hecho antes del /clear siga valiendo para cerrar la fase
+let cierreEnMemoria = 0
+
+async function tokensDeContexto($: EngineInterface): Promise<number | undefined> {
+  try {
+    return (await $.session.usage()).context.tokens
+  } catch {
+    return undefined
+  }
+}
+
 async function sessionKey($: EngineInterface): Promise<string> {
   return 'ses:' + (await $.session.id())
 }
@@ -178,6 +198,7 @@ async function load($: EngineInterface): Promise<State> {
 }
 
 async function save($: EngineInterface, s: State) {
+  if (s.ultimoCierre) cierreEnMemoria = s.ultimoCierre
   await $.store.set(await sessionKey($), s)
 }
 
@@ -342,27 +363,29 @@ export const register: Register = on => {
     return started
   })
 
-  // /clear arranca de cero: vuelve a correr el protocolo
-  on('classic.SessionStart', { source: ['clear'] }, async ($, e, next) => {
-    // conserva ultimoCierre: un commit hecho antes del /clear sigue valiendo para cerrar la fase
-    await save($, { ...FRESH, ultimoCierre: (await load($)).ultimoCierre || (await $.clock.now()) })
-    return next(e)
-  })
-
+  // Todo entra por prompt.submit: Claude Code saltea prompt.compose y classic.* en los mods de usuario.
+  // /clear no necesita evento propio: la sesión nueva tiene otro id y arranca con el estado de cero.
   on('prompt.submit', async ($, e, next) => {
     lastActivity = await $.clock.now()
-    const s = await load($)
-    if (s.justCommitted) await save($, { ...s, justCommitted: null })
-    if (s.started || s.disabled || !cuentaParaProtocolo(e.origin as { kind: string; name?: string }, e.command?.name)) return next(e)
-    await save($, { ...s, started: true, justCommitted: null })
-    if (sinProtocolo(await rolDeSesion($))) return next(e)
-    return next({ ...e, context: [...(e.context ?? []), await buildProtocol($)] })
-  })
-
-  on('prompt.compose', async ($, e, next) => {
-    const composed = await next(e)
-    if ((await load($)).disabled || sinProtocolo(await rolDeSesion($))) return composed
-    return { sections: [...composed.sections, { id: 'flujo-work:reglas', text: reglas(await esRepoGit($)), scope: 'session' as const }] }
+    const s: State = { ...(await load($)), justCommitted: null }
+    if (!s.ultimoCierre) s.ultimoCierre = cierreEnMemoria || lastActivity
+    const context: string[] = []
+    if (!s.disabled && !e.command) {
+      const conProtocolo = !sinProtocolo(await rolDeSesion($))
+      if (!s.started && cuentaParaProtocolo(e.origin as { kind: string; name?: string })) {
+        s.started = true
+        if (conProtocolo) context.push(await buildProtocol($))
+      }
+      const tokens = await tokensDeContexto($)
+      if (conProtocolo && faltanReglas(s, tokens)) {
+        context.push(reglas(await esRepoGit($)))
+        s.reglasEnviadas = true
+        s.tokens = tokens ?? 0
+      }
+    }
+    const r = await next(context.length ? { ...e, context: [...(e.context ?? []), ...context] } : e)
+    if (!r.drop) await save($, s)
+    return r
   })
 
   on('session.measure', async ($, e, next) => {

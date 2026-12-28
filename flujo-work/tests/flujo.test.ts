@@ -1,5 +1,5 @@
 import { expect, mock, test } from 'claude-code/testing'
-import { adviceFor, aliasesDePush, commitConCoautor, cuentaParaProtocolo, escriturasBash, esPush, isEditAllowed, pasoPlan, reglas, sinProtocolo, planVigente, protocoloDeWorker } from '../hooks/register.ts'
+import { adviceFor, faltanReglas, aliasesDePush, commitConCoautor, cuentaParaProtocolo, escriturasBash, esPush, isEditAllowed, pasoPlan, reglas, sinProtocolo, planVigente, protocoloDeWorker } from '../hooks/register.ts'
 
 const BASE = { started: true, disabled: false, planApproved: true, justCommitted: null }
 
@@ -195,15 +195,12 @@ for (const rol of ['orquestador', 'sin-rol']) test('con rol ' + rol + ': sin pro
   on('tool.register', () => ({ value: undefined }) as never)
   on('command.register', () => ({ value: undefined }) as never)
   on('prompt.submit', (_$, e) => ({ text: e.text, context: e.context }))
-  on('prompt.compose', () => ({ sections: [] }))
   on('tool.call', () => ({ result: 'ok' }))
   await $.session.start({ cwd: '/home/dani-h/work/coresa_core', surface: 'terminal', isInteractive: true })
   const deny = async (input: unknown) => ((await $.tool.call(input as never)) as { deny?: string }).deny
 
   const first = await $.prompt.submit({ text: 'hola', wait: false, origin: { kind: 'composer' } } as never)
   expect((first as { context?: string[] }).context ?? []).toEqual([])
-  const compuesto = await $.prompt.compose({ model: 'm', promptModel: 'm', surfaces: [], tools: [], outputStyle: null, traits: [] } as never)
-  expect(JSON.stringify(compuesto)).not.toMatch(/flujo-work:reglas/)
   expect(await deny({ tool: 'Write', file_path: '/home/dani-h/work/coresa_core/auditoria/docs_google/plan.md', content: '' })).toBe(undefined)
   expect(await deny({ tool: 'Bash', command: 'mv auditoria/docs_google/plan.md auditoria/docs_google/historial/p.md > /dev/null' })).toBe(undefined)
   // push y Co-Authored-By siguen bloqueados
@@ -237,7 +234,6 @@ test('fuera de un repo git: el protocolo no pide commits', async ($, on) => {
   on('tool.register', () => ({ value: undefined }) as never)
   on('command.register', () => ({ value: undefined }) as never)
   on('prompt.submit', (_$, e) => ({ text: e.text, context: e.context }))
-  on('prompt.compose', () => ({ sections: [] }))
   on('tool.call', () => ({ result: 'ok' }))
   await $.session.start({ cwd: '/home/dani-h/work/consultas-sap-wms', surface: 'terminal', isInteractive: true })
 
@@ -247,9 +243,8 @@ test('fuera de un repo git: el protocolo no pide commits', async ($, on) => {
   expect(ctx).toMatch(/consultas-sap-wms/)
   expect(ctx).toMatch(/NO es un repo git/)
   expect(ctx).not.toMatch(/cada una con su commit/)
-  const compuesto = JSON.stringify(await $.prompt.compose({ model: 'm', promptModel: 'm', surfaces: [], tools: [], outputStyle: null, traits: [] } as never))
-  expect(compuesto).toMatch(/NO es un repo git/)
-  expect(compuesto).not.toMatch(/commiteala vos/)
+  expect(ctx).toMatch(/Flujo de trabajo de Dani/)
+  expect(ctx).not.toMatch(/commiteala vos/)
   // cerrar_fase sin commit pasa
   const r = (await $.tool.call({ tool: 'mcp__flujo-work__cerrar_fase', fase: 'F1', resumen: 'x', sin_commit: 'no es repo git' } as never)) as { result?: string }
   expect(String(r.result)).toMatch(/F1 registrada \(sin commit: no es repo git\)/)
@@ -268,4 +263,45 @@ test('protocoloDeWorker: el plan va por el canal, no por el modo plan', () => {
   const t = protocoloDeWorker('0. Llamá a EnterPlanMode YA\n6. preguntale a Dani\n' + pasoPlan(true))
   expect(t).not.toMatch(/EnterPlanMode YA|preguntale a Dani|Presentá el plan con ExitPlanMode/)
   expect(t).toMatch(/7\. Mandale el plan al orquestador con mcp__orquestador-worker__enviar/)
+})
+
+test('las reglas van una vez por sesión, vuelven tras compactar y tras /clear, y el cierre sobrevive', async ($, on) => {
+  const reloj = mock.clock(on, { now: 1_000_000 })
+  mock.store(on)
+  let id = 'a'
+  let tokens = 50_000
+  on('session.start', (_$, e) => ({ cwd: e.cwd }))
+  on('session.id', () => ({ value: id }))
+  on('session.cwd', () => ({ value: '/r' }))
+  on('session.usage', () => ({ value: { startedAt: 0, context: { tokens, window: 200_000 }, rateLimits: [] } }) as never)
+  on('process.run', (_$, e) => {
+    const argv = (e as unknown as { argv: string[] }).argv.join(' ')
+    const stdout = argv.includes('show-toplevel') ? '/r' : argv.includes('log -1') ? 'abc\n1005' : ''
+    return { value: { exitCode: 0, stdout, stderr: '', isStdoutTruncated: false, isStderrTruncated: false } }
+  })
+  on('tool.register', () => ({ value: undefined }) as never)
+  on('command.register', () => ({ value: undefined }) as never)
+  on('prompt.submit', (_$, e) => ({ text: e.text, context: e.context }))
+  await $.session.start({ cwd: '/r', surface: 'terminal', isInteractive: true })
+  const ctx = async () => (((await $.prompt.submit({ text: 'x', wait: false, origin: { kind: 'composer' } } as never)) as { context?: string[] }).context ?? []).join('\n')
+  const primero = await ctx()
+  expect(primero).toMatch(/PROTOCOLO DE ARRANQUE/)
+  expect(primero).toMatch(/con DOS -m/)
+  expect(await ctx()).toBe('')
+  tokens = 20_000
+  const compactado = await ctx()
+  expect(compactado).toMatch(/con DOS -m/)
+  expect(compactado).not.toMatch(/PROTOCOLO/)
+  // /clear: id nuevo; el commit de t=1005 s, hecho antes, todavía cierra la fase
+  await reloj.advance(60_000)
+  id = 'b'
+  expect(await ctx()).toMatch(/PROTOCOLO DE ARRANQUE[\s\S]*con DOS -m/)
+  const r = (await $.tool.call({ tool: 'mcp__flujo-work__cerrar_fase', fase: 'F1', resumen: 'r' } as never)) as { result?: string }
+  expect(String(r.result)).toMatch(/F1 registrada \(commit abc/)
+})
+
+test('faltanReglas', () => {
+  expect(faltanReglas({ reglasEnviadas: false, tokens: 0 }, undefined)).toBe(true)
+  expect(faltanReglas({ reglasEnviadas: true, tokens: 50 }, 60)).toBe(false)
+  expect(faltanReglas({ reglasEnviadas: true, tokens: 50 }, 20)).toBe(true)
 })

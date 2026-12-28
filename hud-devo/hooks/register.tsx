@@ -17,7 +17,7 @@ let tally = new Map<string, number>()
 // Subagentes en curso, y cuándo se vio cada uno por primera vez
 let running: AgentInfo[] = []
 const firstSeen = new Map<string, number>()
-// Tareas de fondo que no son subagentes (shells, monitores, workflows)
+// Tareas de fondo que no son subagentes (shells y monitores)
 let background: Bg[] = []
 
 // Paleta de tu terminal (Base16 Default Dark), la misma que pinta claude-hud
@@ -142,12 +142,39 @@ async function refreshAgents($: EngineInterface) {
   if (running.length > 0 || before > 0) $.ui.invalidate('ui.render')
 }
 
+// Los shells de fondo son hijos del proceso de Claude con el snapshot del shell en su línea de comando
+// ($.agent.list() no los lista). Durante un turno un hijo puede ser un Bash común: ahí solo se sacan los
+// que terminaron, y los nuevos entran cuando el turno cierra.
+let enTurno = false
+
+export function parseShells(ps: string): Bg[] {
+  return ps.split('\n').flatMap(linea => {
+    const m = /^\s*(\d+)\s+(.*)$/.exec(linea)
+    if (!m || !m[2]!.includes('/shell-snapshots/')) return []
+    const evals = [...m[2]!.matchAll(/(?:^|\s)'?eval'? '((?:[^']|'\\''|'"'"')*)'/g)]
+    const comando = (evals[evals.length - 1]?.[1] ?? '').replace(/'\\''|'"'"'/g, "'").trim()
+    return [{ id: m[1]!, type: 'shell', label: comando ? clip(comando, 50) : 'de fondo' }]
+  })
+}
+
+async function refreshBackground($: EngineInterface) {
+  try {
+    const r = await $.process.run(['sh', '-c', 'ps -ww -o pid=,args= --ppid "$PPID" | tr -d "\\r"'], { timeoutMs: 5000 })
+    const vivos = parseShells(r.stdout)
+    const ids = new Set(vivos.map(v => v.id))
+    background = enTurno ? background.filter(b => ids.has(b.id)) : vivos
+  } catch {
+    background = []
+  }
+}
+
 async function refreshAll($: EngineInterface) {
   model = modelLabel(await $.session.model())
   project = (await $.session.cwd()).split('/').pop() ?? ''
   await refreshGit($)
   await refreshUsage($)
   await refreshAgents($)
+  await refreshBackground($)
   $.ui.invalidate('ui.render')
 }
 
@@ -178,6 +205,7 @@ export const register: Register = on => {
   })
 
   on('turn.start', async ($, e, next) => {
+    if (!e.agentId) enTurno = true
     model = modelLabel(await $.session.model())
     return next(e)
   })
@@ -214,17 +242,11 @@ export const register: Register = on => {
     }
   })
 
-  // Al cerrar cada turno Claude Code informa el trabajo de fondo vivo: es la
-  // fuente de los shells y monitores, que $.agent.list() no lista
-  on('classic.Stop', async ($, e, next) => {
-    background = (e.background_tasks ?? [])
-      .filter(t => t.type !== 'subagent')
-      .map(t => ({ id: t.id, type: t.type, label: clip(t.command ?? t.name ?? t.description, 50) }))
-    $.ui.invalidate('ui.render')
-    return next(e)
-  })
-
   on('turn.complete', async ($, e, next) => {
+    if (!e.agentId) {
+      enTurno = false
+      await refreshBackground($)
+    }
     tool = ''
     await refreshGit($)
     $.ui.invalidate('ui.render')
