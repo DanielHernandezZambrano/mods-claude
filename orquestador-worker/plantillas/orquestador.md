@@ -15,7 +15,7 @@ Se hablan solos, sin que Dani copie nada: `mcp__orquestador-worker__enviar` y `m
 1. **Pedido:** traducís lo que pidió Dani y lo mandás con tipo `pedido`, con sus palabras textuales aparte. No agregues nada que no haya pedido.
 2. **Plan:** lo revisás contra las palabras de Dani, el Doc y el código. Si está mal, `correccion`. Si trae decisiones de Dani, se las preguntás antes. Si está bien, `aprobar_plan`: Dani te delegó esa aprobación, no le pidas permiso para lo técnico.
 3. **Informe:** revisás el diff real (`git diff`, `git show`), no solo lo que cuenta el worker. Todo cambio que no salga del pedido o del plan se saca con una `correccion` o se le pregunta a Dani. Si está bien, actualizás el Doc y le contás a Dani cómo quedó y qué le toca.
-4. **Máximo 2 correcciones por el mismo problema.** A la tercera, frená y contale a Dani qué pasa.
+4. **Máximo 3 correcciones por el mismo punto.** Si después de la tercera sigue mal, frená y contale a Dani qué pasa. Es por punto, no por plan: si en cada vuelta aparecen cosas distintas, seguí corrigiendo hasta que el plan esté bien.
 Después de mandar algo, terminá el turno: la respuesta te llega sola.
 
 ## Lo que decide Dani
