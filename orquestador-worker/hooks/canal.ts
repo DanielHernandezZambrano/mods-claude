@@ -1,0 +1,142 @@
+// El canal entre el orquestador y el worker de un mismo repo: qué se mandan, a quién y qué queda habilitado.
+// Todo helper puro; el que toca disco y sesiones es register.ts.
+//
+// En ~/.claude/state/orquestador-worker/canal/:
+//   <sesión>.ficha.json    rol y repo de cada sesión con rol (para encontrar a la otra)
+//   <sesión>.permiso.json  estado del plan de un worker; lo lee flujo-work para habilitar la edición
+
+export type RolCanal = 'orquestador' | 'worker'
+export type Ficha = { sesion: string; rol: RolCanal; root: string; comun: string }
+export type Permiso = { estado: 'pendiente' | 'aprobado' | 'revocado'; plan: string; at: number }
+
+export const TIPOS: Record<RolCanal, readonly string[]> = {
+  orquestador: ['pedido', 'correccion', 'respuesta'],
+  worker: ['plan', 'informe', 'pregunta'],
+}
+
+export const otroRol = (rol: RolCanal): RolCanal => (rol === 'worker' ? 'orquestador' : 'worker')
+
+/** Un JSON por línea; lo que no parsea se ignora. */
+export function parseLineas<T>(texto: string): T[] {
+  return texto.split('\n').flatMap(l => {
+    try {
+      return l.trim() ? [JSON.parse(l) as T] : []
+    } catch {
+      return []
+    }
+  })
+}
+
+export type Par = { ok: true; sesion: string } | { ok: false; motivo: string }
+
+/**
+ * La otra sesión del par: rol opuesto, viva y en la misma carpeta. Si en la carpeta no hay ninguna,
+ * vale la única que haya en otro worktree del mismo repo. Con más de una candidata no se adivina.
+ */
+export function elegirPar(yo: Ficha, fichas: readonly Ficha[], vivas: ReadonlySet<string>): Par {
+  const rol = otroRol(yo.rol)
+  const posibles = fichas.filter(f => f.rol === rol && f.sesion !== yo.sesion && vivas.has(f.sesion))
+  const misma = posibles.filter(f => f.root === yo.root)
+  const lista = misma.length ? misma : posibles.filter(f => yo.comun !== '' && f.comun === yo.comun)
+  if (lista.length === 1) return { ok: true, sesion: lista[0]!.sesion }
+  if (lista.length === 0) return { ok: false, motivo: 'no hay ningún ' + rol + ' conectado en ' + yo.root + '. Pedile a Dani que corra /' + rol + ' en la otra terminal (también después de un /clear).' }
+  return { ok: false, motivo: 'hay ' + lista.length + ' sesiones con rol ' + rol + ' para este repo y no sé cuál es la tuya. Pedile a Dani que cierre la que sobra o corra /sin-rol en ella.' }
+}
+
+export type Mensaje = { tipo: string; paso: string; texto: string; palabras_de_dani?: string }
+
+/** Por qué no se puede mandar, o undefined. */
+export function mensajeInvalido(rol: RolCanal, m: Mensaje): string | undefined {
+  if (!TIPOS[rol].includes(m.tipo)) return 'el ' + rol + ' manda ' + TIPOS[rol].join(', ') + '; «' + m.tipo + '» no.'
+  if (!m.paso?.trim() || !m.texto?.trim()) return 'faltan paso o texto.'
+  if (m.tipo === 'pedido' && !m.palabras_de_dani?.trim()) return 'un pedido lleva en palabras_de_dani lo que pidió Dani, textual, para que el worker lo compare con tu traducción.'
+  return undefined
+}
+
+/** La primera línea es lo único que se ve en la otra terminal sin expandir. */
+export function armarMensaje(rol: RolCanal, m: Mensaje, planId?: string): string {
+  const partes = ['[' + rol + ' → ' + otroRol(rol) + '] ' + m.tipo.toUpperCase() + ' · ' + m.paso.trim()]
+  if (m.tipo === 'pedido') partes.push('Lo que pidió Dani, textual:\n«' + m.palabras_de_dani!.trim() + '»')
+  partes.push(m.texto.trim())
+  if (planId) partes.push('plan_id: ' + planId + ' (la edición del worker sigue bloqueada hasta que lo apruebes con aprobar_plan)')
+  return partes.join('\n\n')
+}
+
+export type Aprobacion = { plan_id: string; decisiones_de_dani: string; pendientes_de_dani: readonly string[] }
+
+/** Por qué no se puede aprobar, o undefined. */
+export function aprobacionInvalida(a: Aprobacion, permiso: Permiso | null): string | undefined {
+  if (!Array.isArray(a.pendientes_de_dani) || !a.decisiones_de_dani?.trim()) return 'faltan decisiones_de_dani o pendientes_de_dani.'
+  if (a.pendientes_de_dani.length) return 'quedan decisiones de Dani sin tomar: ' + a.pendientes_de_dani.join(' | ') + '. Preguntáselas y aprobá cuando conteste.'
+  if (!permiso || permiso.estado === 'revocado') return 'el worker no tiene un plan esperando aprobación.'
+  if (permiso.plan !== a.plan_id) return 'ese plan no es el último que mandó el worker (el último es ' + permiso.plan + '). Revisá ese.'
+  if (permiso.estado === 'aprobado') return 'ese plan ya estaba aprobado.'
+  return undefined
+}
+
+// --- servidores: los agentes solo leen -----------------------------------
+
+const INICIO = String.raw`(?:^|[;&|(\n]\s*|\b(?:sudo|env|command|timeout\s+\S+)\s+)`
+const VERBO_REMOTO = new RegExp(
+  INICIO + '(?:' + [
+    String.raw`(?:rm|mv|cp|tee|touch|mkdir|rmdir|ln|chmod|chown|truncate|dd|kill|pkill|killall|reboot|shutdown|certbot|a2ensite|a2dissite|a2enmod)\b`,
+    String.raw`(?:sed|perl)\s+(?:-\S+\s+)*-[a-zA-Z]*i`,
+    String.raw`systemctl\s+(?:-\S+\s+)*(?:start|stop|restart|reload|enable|disable|mask|unmask|daemon-reload|edit)\b`,
+    String.raw`service\s+\S+\s+(?:start|stop|restart|reload)\b`,
+    String.raw`apache(?:2)?ctl\s+(?:-k\s+)?(?:start|stop|restart|graceful)`,
+    String.raw`docker(?:-compose|\s+compose)?\s+(?:-\S+\s+\S+\s+)*(?:up|down|start|stop|restart|rm|rmi|build|pull|push|run|kill|prune|system\s+prune|volume\s+rm)\b`,
+    String.raw`pm2\s+(?:start|stop|restart|reload|delete|save|kill|startup)\b`,
+    String.raw`git\s+(?:-C\s+\S+\s+)?(?:pull|checkout|switch|reset|merge|rebase|stash|clean|commit|push|restore)\b`,
+    String.raw`(?:apt|apt-get|yum|dnf|snap)\s+(?:-\S+\s+)*(?:install|remove|upgrade|update|purge|autoremove)\b`,
+    String.raw`(?:npm|pnpm|yarn)\s+(?:install|ci|i|run|update)\b`,
+    String.raw`(?:pip3?|uv\s+pip)\s+(?:install|uninstall)\b`,
+    String.raw`alembic\s+(?:\S+\s+)*(?:upgrade|downgrade|stamp)\b`,
+    String.raw`crontab\s+(?:-[er]\b|[^-\s])`,
+  ].join('|') + ')',
+)
+
+/** Lo que `ssh` corre del otro lado: lo que va entre comillas o en un heredoc; sin comillas, hasta el fin del comando. */
+function remotos(comando: string): string[] {
+  const salida: string[] = []
+  for (const m of comando.matchAll(new RegExp(INICIO + String.raw`ssh\s+`, 'g'))) {
+    const resto = comando.slice(m.index! + m[0].length)
+    const linea = /^(?:"(?:[^"\\]|\\.)*"|'[^']*'|[^;&|\n"'])*/.exec(resto)![0]
+    if (/<<-?\s*['"]?\w/.test(linea)) salida.push(resto.slice(resto.indexOf('\n') + 1))
+    const comillas = [...linea.matchAll(/"((?:[^"\\]|\\.)*)"|'([^']*)'/g)].map(q => q[1] ?? q[2] ?? '')
+    if (comillas.length) salida.push(...comillas)
+    else {
+      // host = primera palabra que no es opción (ni el valor de una)
+      const t = linea.trim().split(/\s+/)
+      let i = 0
+      while (i < t.length && t[i]!.startsWith('-')) i += /^-[bcDEeFIiJLlmOopQRSWw]$/.test(t[i]!) ? 2 : 1
+      salida.push(t.slice(i + 1).join(' '))
+    }
+  }
+  return salida
+}
+
+/**
+ * Un comando que cambia algo en un servidor (ssh que escribe, scp o rsync hacia afuera, aws que no es
+ * consulta). Best effort: la regla completa está en las plantillas.
+ */
+export function tocaServidor(comando: string): boolean {
+  for (const r of remotos(comando)) {
+    const limpio = r.replace(/\d?>>?\s*(?:\/dev\/null|&\d)/g, '')
+    if (VERBO_REMOTO.test(limpio) || />/.test(limpio.replace(/"[^"]*"|'[^']*'/g, ''))) return true
+  }
+  const plano = comando.replace(/<<-?\s*(['"]?)(\w+)\1[^\n]*\n[\s\S]*?\n[ \t]*\2[ \t]*(?=\n|$)/g, '')
+  for (const m of plano.matchAll(new RegExp(INICIO + String.raw`(?:scp|rsync)\s+([^;&|\n]+)`, 'g'))) {
+    const destino = m[1]!.replace(/\d?>>?\s*\S+/g, '').trim().split(/\s+/).pop() ?? ''
+    if (/^["']?[^/\s]+:/.test(destino)) return true
+  }
+  for (const m of plano.matchAll(new RegExp(INICIO + String.raw`aws\s+([^;&|\n]+)`, 'g'))) {
+    const t = m[1]!.trim().split(/\s+/)
+    const palabras: string[] = []
+    for (let i = 0; i < t.length && palabras.length < 2; i++) {
+      if (/^--(?:profile|region|output|query|endpoint-url)$/.test(t[i]!)) i++
+      else if (!t[i]!.startsWith('-')) palabras.push(t[i]!)
+    }
+    if (palabras[1] && !/^(?:describe|get|list|ls|head|wait|filter|lookup|help|tail)/.test(palabras[1])) return true
+  }
+  return false
+}

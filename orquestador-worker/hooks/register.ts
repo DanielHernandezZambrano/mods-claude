@@ -1,9 +1,14 @@
 import type { EngineInterface, Register } from 'claude-code'
+import { TIPOS, aprobacionInvalida, armarMensaje, elegirPar, mensajeInvalido, otroRol, parseLineas, tocaServidor } from './canal.ts'
+import type { Aprobacion, Ficha, Mensaje, Par, Permiso } from './canal.ts'
 
 // Dos sesiones sobre el mismo repo (el método de Dani):
 //   /orquestador: lee, revisa, mantiene los Google Docs del plan y baja sus copias; no toca código ni git
 //   /worker:      hace todo lo del repo; lee las copias de los Docs y nunca las edita (ni los Docs)
 //   /sin-rol:     la sesión con poderes: sin rol, sin bloqueos y sin el protocolo de flujo-work
+// Las dos se hablan solas con mcp__orquestador-worker__enviar, y el orquestador habilita la edición del
+// worker con mcp__orquestador-worker__aprobar_plan (ver canal.ts). Dani decide negocio y funcionalidad,
+// pushea, mergea y corre los comandos de los servidores.
 // Sin ningún comando la sesión es «normal»: sin rol, pero con el protocolo de flujo-work.
 // La config de cada repo vive en <repo>/.claude/equipo.md (frontmatter + texto libre).
 // La marca ~/.claude/state/orquestador-worker/<sesión> dice orquestador, worker o sin-rol (sin archivo,
@@ -22,6 +27,13 @@ const GOOGLE_ESCRIBE = /^mcp__.*Google_(?:Docs|Drive|Sheets)__(?:update_doc|crea
 
 // Archivos de Claude fuera del repo (plan de modo plan, memorias): siempre editables
 const CLAUDE_PROPIO = /\/\.claude\/(?:plans|projects)\//
+
+const ENVIAR = 'mcp__orquestador-worker__enviar' as const
+const APROBAR = 'mcp__orquestador-worker__aprobar_plan' as const
+
+// El estado del canal: lo escribe solo este mod, no el modelo
+const ESTADO_CANAL = /\/\.claude\/state\/orquestador-worker(?:\/|$)/
+const NO_ESTADO = 'orquestador-worker: el estado de los roles y las aprobaciones lo escribe solo el mod. Los planes se aprueban con aprobar_plan.'
 
 // --- helpers puros -------------------------------------------------------
 
@@ -116,18 +128,23 @@ export function bloqueo(rol: Rol, e: Llamada, root: string, cwd: string, copias:
   const carpeta = root + '/' + copias + '/'
   if (e.tool === 'Edit' || e.tool === 'Write' || e.tool === 'NotebookEdit') {
     const path = absoluto(String(e.file_path ?? e.notebook_path ?? ''))
+    if (ESTADO_CANAL.test(path)) return NO_ESTADO
     if (edicionPermitida(rol, path, root, copias)) return undefined
     return rol === 'orquestador'
-      ? 'orquestador-worker: el orquestador no edita el repo, solo las copias de los Docs en ' + carpeta + '. Pasale el cambio al worker con «Pegale esto:».'
+      ? 'orquestador-worker: el orquestador no edita el repo, solo las copias de los Docs en ' + carpeta + '. Pasale el cambio al worker con mcp__orquestador-worker__enviar.'
       : 'orquestador-worker: el worker no edita las copias de los Docs (' + carpeta + '): las baja el orquestador. Poné en tu informe qué habría que corregir.'
   }
   if (e.tool === 'Bash') {
     const comando = String(e.command ?? '')
+    if (tocaServidor(comando)) {
+      return 'orquestador-worker: en los servidores solo se lee. Los comandos que cambian algo los corre Dani: ' + (rol === 'orquestador' ? 'dáselos de a uno y esperá la salida.' : 'mandáselos al orquestador en tu informe, en orden y con cómo verificar cada uno.')
+    }
     if (rol === 'orquestador' && gitQueEscribe(comando)) {
       return 'orquestador-worker: el orquestador no cambia ramas, índice ni historia (git solo para leer: log, diff, show, status, fetch). Eso lo hace el worker.'
     }
     for (const destino of escriturasBash(comando)) {
       const abs = absoluto(destino)
+      if (ESTADO_CANAL.test(abs) || /\.claude\/state\/orquestador-worker/.test(destino)) return NO_ESTADO
       if (/^\/(?:tmp|dev)\//.test(abs)) continue
       if (!edicionPermitida(rol, abs, root, copias)) {
         return rol === 'orquestador'
@@ -209,6 +226,126 @@ async function publicarRol($: EngineInterface, rol: Rol | 'sin-rol') {
   }
 }
 
+// --- canal ---------------------------------------------------------------
+
+async function dirCanal($: EngineInterface): Promise<string> {
+  return ((await $.env.get('HOME')) ?? '') + '/.claude/state/orquestador-worker/canal'
+}
+
+async function miFicha($: EngineInterface, rol: Rol, root: string): Promise<Ficha> {
+  const comun = await sh($, ['git', '-C', root, 'rev-parse', '--path-format=absolute', '--git-common-dir'])
+  return { sesion: await $.session.id(), rol, root, comun }
+}
+
+/** Anota esta sesión en el canal para que la otra la encuentre. */
+async function publicarFicha($: EngineInterface, rol: Rol, root: string) {
+  try {
+    const ficha = await miFicha($, rol, root)
+    await $.fs.write((await dirCanal($)) + '/' + ficha.sesion + '.ficha.json', JSON.stringify(ficha) + '\n')
+  } catch (err) {
+    $.ui.log('orquestador-worker: no pude anotar la sesión en el canal: ' + (err instanceof Error ? err.message : String(err)))
+  }
+}
+
+/** La otra sesión del par, según las fichas y las sesiones de Claude que siguen vivas. */
+async function buscarPar($: EngineInterface, s: Estado): Promise<Par> {
+  const yo = await miFicha($, s.rol!, s.root)
+  const vivas = await sh($, ['bash', '-c', 'for f in "$HOME"/.claude/sessions/*.json; do kill -0 "$(basename "$f" .json)" 2>/dev/null && { cat "$f"; echo; }; done; true'])
+  const fichas = await sh($, ['bash', '-c', 'cat "$1"/*.ficha.json 2>/dev/null; true', 'canal', await dirCanal($)])
+  return elegirPar(yo, parseLineas<Ficha>(fichas), new Set(parseLineas<{ sessionId: string }>(vivas).map(v => v.sessionId)))
+}
+
+async function leerPermiso($: EngineInterface, sesion: string): Promise<Permiso | null> {
+  const texto = await leer($, (await dirCanal($)) + '/' + sesion + '.permiso.json')
+  return texto === null ? null : (parseLineas<Permiso>(texto)[0] ?? null)
+}
+
+async function escribirPermiso($: EngineInterface, sesion: string, estado: Permiso['estado'], plan: string) {
+  const permiso: Permiso = { estado, plan, at: await $.clock.now() }
+  await $.fs.write((await dirCanal($)) + '/' + sesion + '.permiso.json', JSON.stringify(permiso) + '\n')
+}
+
+/** Manda por el canal. El motivo si no llegó. */
+async function mandar($: EngineInterface, sesion: string, text: string): Promise<string | undefined> {
+  const r = await $.session.send({ to: { sessionId: sesion }, text })
+  return r.isDelivered ? undefined : r.reason
+}
+
+async function enviar($: EngineInterface, s: Estado, m: Mensaje): Promise<{ deny: string } | { result: string }> {
+  const rol = s.rol!
+  const invalido = mensajeInvalido(rol, m)
+  if (invalido) return { deny: 'orquestador-worker: ' + invalido }
+  const par = await buscarPar($, s)
+  if (!par.ok) return { deny: 'orquestador-worker: ' + par.motivo }
+  let planId: string | undefined
+  if (m.tipo === 'plan') {
+    // Un plan nuevo vuelve a cerrar la edición hasta que lo aprueben
+    planId = m.paso.trim().replace(/\s+/g, '-') + '-' + (await $.clock.now()).toString(36)
+    await escribirPermiso($, await $.session.id(), 'pendiente', planId)
+  }
+  // Un pedido nuevo necesita su propio plan: lo aprobado antes no vale
+  if (m.tipo === 'pedido') await escribirPermiso($, par.sesion, 'revocado', '')
+  const fallo = await mandar($, par.sesion, armarMensaje(rol, m, planId))
+  if (fallo) return { deny: 'orquestador-worker: el mensaje no llegó: ' + fallo }
+  return { result: 'Enviado al ' + otroRol(rol) + '. Terminá tu turno: la respuesta te llega sola, no consultes ni esperes en un bucle.' }
+}
+
+async function aprobar($: EngineInterface, s: Estado, a: Aprobacion & { nota?: string }): Promise<{ deny: string } | { result: string }> {
+  if (s.rol !== 'orquestador') return { deny: 'orquestador-worker: los planes los aprueba el orquestador (o Dani con /plan-ok).' }
+  const par = await buscarPar($, s)
+  if (!par.ok) return { deny: 'orquestador-worker: ' + par.motivo }
+  const invalida = aprobacionInvalida(a, await leerPermiso($, par.sesion))
+  if (invalida) return { deny: 'orquestador-worker: ' + invalida }
+  await escribirPermiso($, par.sesion, 'aprobado', a.plan_id)
+  const fallo = await mandar($, par.sesion, [
+    '[orquestador → worker] PLAN APROBADO · ' + a.plan_id,
+    'La edición quedó habilitada. Hacé el plan completo, fase por fase, y mandá el informe al terminar.',
+    'Decisiones de Dani que aplican: ' + a.decisiones_de_dani.trim(),
+    ...(a.nota?.trim() ? [a.nota.trim()] : []),
+  ].join('\n\n'))
+  if (fallo) {
+    await escribirPermiso($, par.sesion, 'pendiente', a.plan_id)
+    return { deny: 'orquestador-worker: la aprobación no llegó y quedó sin efecto: ' + fallo }
+  }
+  $.ui.toast('✓ Plan aprobado: ' + a.plan_id, { timeoutMs: 8000 })
+  return { result: 'Plan ' + a.plan_id + ' aprobado y avisado al worker. Contale a Dani en dos líneas qué se aprobó y terminá tu turno.' }
+}
+
+const HERRAMIENTAS = [
+  {
+    name: 'enviar',
+    title: 'Mensaje al otro rol',
+    description: 'Manda un mensaje a la otra sesión del par orquestador/worker de este repo (la encuentra sola). El orquestador manda pedido, correccion o respuesta; el worker manda plan, informe o pregunta. Mandar un plan deja la edición del worker bloqueada hasta que el orquestador lo apruebe; un pedido nuevo también la bloquea.',
+    searchHint: 'orquestador worker enviar mensaje plan informe pedido pregunta',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        tipo: { type: 'string', enum: [...TIPOS.orquestador, ...TIPOS.worker] },
+        paso: { type: 'string', description: 'ID del paso, como F3.1a' },
+        texto: { type: 'string', description: 'El mensaje completo. La otra sesión no ve tu conversación' },
+        palabras_de_dani: { type: 'string', description: 'Obligatorio en un pedido: lo que pidió Dani, copiado textual, sin traducir ni resumir' },
+      },
+      required: ['tipo', 'paso', 'texto'],
+    },
+  },
+  {
+    name: 'aprobar_plan',
+    title: 'Aprobar plan del worker',
+    description: 'Solo el orquestador: aprueba el último plan que mandó el worker, le habilita la edición y le avisa. Antes hay que haberlo revisado contra el pedido, el Doc y el código, y tener contestadas por Dani todas las decisiones de negocio y funcionalidad.',
+    searchHint: 'orquestador aprobar plan worker habilitar edición',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        plan_id: { type: 'string', description: 'El plan_id que vino con el plan' },
+        decisiones_de_dani: { type: 'string', description: 'Qué decidió Dani de negocio o funcionalidad en este plan, citando sus palabras o el Doc; «ninguna: el plan no cambia lo que ve o hace el usuario» si es así' },
+        pendientes_de_dani: { type: 'array', items: { type: 'string' }, description: 'Decisiones de Dani que faltan. Si hay alguna, el plan no se aprueba' },
+        nota: { type: 'string', description: 'Aclaraciones técnicas para el worker' },
+      },
+      required: ['plan_id', 'decisiones_de_dani', 'pendientes_de_dani'],
+    },
+  },
+]
+
 async function activar($: EngineInterface, rol: Rol, mensaje: string) {
   const root = await repoRoot($)
   const md = await leer($, root + '/.claude/equipo.md')
@@ -227,10 +364,11 @@ async function activar($: EngineInterface, rol: Rol, mensaje: string) {
   }
   await guardar($, estado)
   await publicarRol($, rol)
+  await publicarFicha($, rol, root)
   $.ui.status(ETIQUETA[rol] + ' · ' + estado.proyecto)
   const texto = mensaje.trim() || (rol === 'orquestador'
     ? 'Arrancá como orquestador: hacé lo de «Al empezar la sesión» y decime cómo estamos.'
-    : 'Arrancá como worker: leé la copia del plan y la última bitácora, y esperá mi pedido.')
+    : 'Arrancá como worker: leé la copia del plan y la última bitácora, y esperá el pedido del orquestador.')
   // Desde command.run no se puede mandar un prompt (esperaría al turno que el hook retiene):
   // va en un evento posterior y corre cuando la sesión queda libre
   $.clock.after(0, () => void $.prompt.submit({ text: texto, asUser: true }))
@@ -259,7 +397,15 @@ export const register: Register = on => {
         $.ui.log('orquestador-worker: /' + cmd.name + ' no se registró: ' + (err instanceof Error ? err.message : String(err)))
       }
     }
+    for (const herramienta of HERRAMIENTAS) {
+      try {
+        await $.tool.register(herramienta)
+      } catch (err) {
+        $.ui.log('orquestador-worker: ' + herramienta.name + ' no se registró: ' + (err instanceof Error ? err.message : String(err)))
+      }
+    }
     const s = await cargar($)
+    if (s.rol) await publicarFicha($, s.rol, s.root)
     if (s.rol) $.ui.status(ETIQUETA[s.rol] + ' · ' + s.proyecto)
     else if (s.sinRol) $.ui.status(SIN_ROL)
     return started
@@ -304,6 +450,20 @@ export const register: Register = on => {
     const s = await cargar($)
     if (s.rol) await guardar($, { ...s, inyectado: false, tokens: 0 })
     return r
+  })
+
+  on('tool.call', { tool: [ENVIAR, APROBAR] }, async ($, e) => {
+    const s = await cargar($)
+    if (!s.rol) return { deny: 'orquestador-worker: esta sesión no tiene rol; el canal es para /orquestador y /worker.' }
+    if (e.agentId) return { deny: 'orquestador-worker: el canal lo usa la sesión principal, no un subagente. Devolvé tu resultado.' }
+    return e.tool === ENVIAR ? enviar($, s, e as unknown as Mensaje) : aprobar($, s, e as unknown as Aprobacion)
+  })
+
+  // Con orquestador conectado el plan va por el canal: el modo plan nativo esperaría a Dani en esta terminal
+  on('tool.call', { tool: 'EnterPlanMode' }, async ($, e, next) => {
+    const s = await cargar($)
+    if (s.rol !== 'worker' || !(await buscarPar($, s)).ok) return next(e)
+    return { deny: 'orquestador-worker: no entres en modo plan. Investigá sin editar y mandá el plan con ' + ENVIAR + ' (tipo plan): lo aprueba el orquestador.' }
   })
 
   on('tool.call', async ($, e, next) => {

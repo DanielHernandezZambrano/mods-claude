@@ -18,13 +18,15 @@ type State = {
   started: boolean
   disabled: boolean
   planApproved: boolean
+  // Cuándo cambió planApproved: en un worker gana lo último entre esto y el permiso del orquestador
+  planAprobadoEn: number
   // Fase recién commiteada, para el consejo de /clear
   justCommitted: string | null
   // Cuándo se cerró la fase anterior (o arrancó la sesión): cerrar_fase pide un commit posterior
   ultimoCierre: number
 }
 
-const FRESH: State = { started: false, disabled: false, planApproved: false, justCommitted: null, ultimoCierre: 0 }
+const FRESH: State = { started: false, disabled: false, planApproved: false, planAprobadoEn: 0, justCommitted: null, ultimoCierre: 0 }
 
 // --- helpers puros -------------------------------------------------------
 
@@ -104,9 +106,9 @@ export function pasoPlan(esGit: boolean): string {
   )
 }
 
-function protocolText(root: string, esGit: boolean, bitacoras: string[], notas: string[], diario: string[]): string {
+function protocolText(root: string, esGit: boolean, bitacoras: string[], notas: string[], diario: string[], worker: boolean): string {
   const lista = (xs: string[]) => (xs.length ? xs.map(x => '   - ' + x).join('\n') : '   - (no hay)')
-  return [
+  const texto = [
     'PROTOCOLO DE ARRANQUE (lo agrega el mod flujo-work de Dani; cumplilo antes de cualquier otra cosa):',
     '',
     '0. Llamá a EnterPlanMode YA, antes de investigar. Todo lo que sigue se hace en modo plan.',
@@ -122,6 +124,16 @@ function protocolText(root: string, esGit: boolean, bitacoras: string[], notas: 
     '',
     'Si el mensaje de Dani no trae un requerimiento concreto, terminá el paso 5 y preguntale qué hacemos hoy.',
   ].join('\n')
+  return worker ? protocoloDeWorker(texto) : texto
+}
+
+/** El worker presenta el plan al orquestador por el canal, no a Dani en modo plan. */
+export function protocoloDeWorker(texto: string): string {
+  return texto
+    .replace(/^0\. .*$/m, '0. No entres en modo plan: investigá sin editar nada. (Solo si ' + ENVIAR + ' dice que no hay orquestador conectado, usá EnterPlanMode y ExitPlanMode.)')
+    .replace(/^6\. .*$/m, '6. Si falta información de negocio, preguntale al orquestador con ' + ENVIAR + ' (tipo pregunta): él se la hace a Dani.')
+    .replace('Presentá el plan con ExitPlanMode', 'Mandale el plan al orquestador con ' + ENVIAR + ' (tipo plan)')
+    .replace(/^Si el mensaje de Dani no trae.*$/m, 'Si todavía no llegó un pedido concreto, leé la bitácora y la copia del plan, y terminá el turno: el pedido te llega solo.')
 }
 
 const RULES_SIN_GIT = [
@@ -149,6 +161,10 @@ const RULES = [
 
 const SIN_PLAN =
   'flujo-work: todavía no hay un plan aprobado. Entrá en modo plan (EnterPlanMode), investigá y presentá el plan por fases con ExitPlanMode. Si Dani ya lo aprobó a mano, que corra /plan-ok.'
+
+const ENVIAR = 'mcp__orquestador-worker__enviar'
+const SIN_PLAN_WORKER =
+  'flujo-work: todavía no hay un plan aprobado para este pedido. Mandale el plan al orquestador con ' + ENVIAR + ' (tipo plan) y terminá el turno; la edición se habilita cuando lo aprueba. No esquives el bloqueo.'
 
 // --- estado por sesión en $.store ----------------------------------------
 
@@ -219,6 +235,30 @@ async function rolDeSesion($: EngineInterface): Promise<string> {
   }
 }
 
+export type Permiso = { estado: string; plan: string; at: number }
+
+/** ¿Hay plan aprobado? En un worker decide lo más nuevo: el permiso del orquestador o lo que hizo Dani acá. */
+export function planVigente(s: { planApproved: boolean; planAprobadoEn: number }, permiso: Permiso | null): boolean {
+  return permiso && permiso.at >= s.planAprobadoEn ? permiso.estado === 'aprobado' : s.planApproved
+}
+
+async function permisoDelOrquestador($: EngineInterface): Promise<Permiso | null> {
+  try {
+    const home = (await $.env.get('HOME')) ?? ''
+    return JSON.parse(String(await $.fs.read(home + '/.claude/state/' + OTRO_MOD + '/canal/' + (await $.session.id()) + '.permiso.json'))) as Permiso
+  } catch {
+    return null
+  }
+}
+
+/** El motivo para no editar todavía, o undefined si la sesión puede. */
+async function faltaPlan($: EngineInterface, s: State): Promise<string | undefined> {
+  const rol = await rolDeSesion($)
+  if (sinProtocolo(rol)) return undefined
+  if (rol !== 'worker') return s.planApproved ? undefined : SIN_PLAN
+  return planVigente(s, await permisoDelOrquestador($)) ? undefined : SIN_PLAN_WORKER
+}
+
 async function esRepoGit($: EngineInterface): Promise<boolean> {
   return (await sh($, ['git', 'rev-parse', '--show-toplevel'])) !== ''
 }
@@ -230,7 +270,7 @@ async function buildProtocol($: EngineInterface): Promise<string> {
   const notas = (await sh($, ['grep', '-rlE', '^repo: *' + root + '/?$', VAULT + '/Proyectos'])).split('\n').filter(Boolean)
   const diario = (await sh($, ['bash', '-c', 'ls -t ' + VAULT + '/Diario/*.md 2>/dev/null | head -2'])).split('\n').filter(Boolean)
   if (notas.length === 0) notas.push(VAULT + '/INICIO.md (buscá ahí la nota del proyecto, en Mapa de Proyectos)')
-  return protocolText(root, esGit, bitacoras, notas, diario)
+  return protocolText(root, esGit, bitacoras, notas, diario, (await rolDeSesion($)) === 'worker')
 }
 
 type Cierre = { ok: true; nota?: string } | { ok: false; motivo: string }
@@ -341,7 +381,7 @@ export const register: Register = on => {
   for (const [tool, planApproved] of [['ExitPlanMode', true], ['EnterPlanMode', false]] as const) {
     on('tool.call', { tool }, async ($, e, next) => {
       const r = await next(e)
-      if (!r.deny && !r.isError) await save($, { ...(await load($)), planApproved })
+      if (!r.deny && !r.isError) await save($, { ...(await load($)), planApproved, planAprobadoEn: await $.clock.now() })
       return r
     })
   }
@@ -349,9 +389,10 @@ export const register: Register = on => {
   on('tool.call', { tool: EDIT_TOOLS }, async ($, e, next) => {
     const s = await load($)
     const path = String((e as unknown as Record<string, unknown>).file_path ?? (e as unknown as Record<string, unknown>).notebook_path ?? '')
-    if (s.disabled || s.planApproved || isEditAllowed(path, await rootOf($, path))) return next(e)
-    if (sinProtocolo(await rolDeSesion($))) return next(e)
-    return { deny: SIN_PLAN }
+    if (s.disabled) return next(e)
+    const falta = await faltaPlan($, s)
+    if (!falta || isEditAllowed(path, await rootOf($, path))) return next(e)
+    return { deny: falta }
   })
 
   // Co-Authored-By se rechaza siempre; el push y, sin plan, las escrituras, mientras el protocolo esté encendido
@@ -364,12 +405,13 @@ export const register: Register = on => {
     if (esPush(e.command, aliasesPush)) {
       return { deny: 'flujo-work: los push y las escrituras en el remoto (gh pr create/merge, repo sync...) los hace Dani. Commiteá y avisale que está listo para pushear.' }
     }
-    if (!s.planApproved && !sinProtocolo(await rolDeSesion($))) {
+    const falta = await faltaPlan($, s)
+    if (falta) {
       const cwd = await $.session.cwd()
       for (const destino of escriturasBash(e.command)) {
         const abs = destino.startsWith('/') ? destino : cwd + '/' + destino
         if (/^\/(?:tmp|dev)\//.test(abs) || isEditAllowed(abs, await rootOf($, abs))) continue
-        return { deny: SIN_PLAN + ' (Este comando escribe ' + destino + ' por Bash.)' }
+        return { deny: falta + ' (Este comando escribe ' + destino + ' por Bash.)' }
       }
     }
     return next(e)
@@ -399,7 +441,7 @@ export const register: Register = on => {
       await save($, { ...s, disabled: false })
       return { text: 'Flujo de fases encendido.', context: ['Dani volvió a encender el flujo de fases: plan aprobado antes de editar, commit propio al cerrar cada fase y nada de git push.'] }
     }
-    await save($, { ...s, planApproved: true })
+    await save($, { ...s, planApproved: true, planAprobadoEn: await $.clock.now() })
     return { text: 'Plan dado por aprobado: la edición está habilitada.', context: ['Dani aprobó el plan; podés empezar la primera fase.'] }
   })
 }

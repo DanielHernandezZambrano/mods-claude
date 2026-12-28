@@ -1,5 +1,5 @@
 import { expect, mock, test } from 'claude-code/testing'
-import { adviceFor, aliasesDePush, commitConCoautor, cuentaParaProtocolo, escriturasBash, esPush, isEditAllowed, pasoPlan, reglas, sinProtocolo } from '../hooks/register.ts'
+import { adviceFor, aliasesDePush, commitConCoautor, cuentaParaProtocolo, escriturasBash, esPush, isEditAllowed, pasoPlan, reglas, sinProtocolo, planVigente, protocoloDeWorker } from '../hooks/register.ts'
 
 const BASE = { started: true, disabled: false, planApproved: true, justCommitted: null }
 
@@ -253,4 +253,19 @@ test('fuera de un repo git: el protocolo no pide commits', async ($, on) => {
   // cerrar_fase sin commit pasa
   const r = (await $.tool.call({ tool: 'mcp__flujo-work__cerrar_fase', fase: 'F1', resumen: 'x', sin_commit: 'no es repo git' } as never)) as { result?: string }
   expect(String(r.result)).toMatch(/F1 registrada \(sin commit: no es repo git\)/)
+})
+
+test('planVigente: en un worker decide lo más nuevo, el permiso del orquestador o Dani', () => {
+  const p = (estado: string, at: number) => ({ estado, plan: 'F1-a', at })
+  expect(planVigente({ planApproved: false, planAprobadoEn: 0 }, null)).toBe(false)
+  expect(planVigente({ planApproved: false, planAprobadoEn: 0 }, p('aprobado', 5))).toBe(true)
+  expect(planVigente({ planApproved: false, planAprobadoEn: 0 }, p('pendiente', 5))).toBe(false)
+  expect(planVigente({ planApproved: true, planAprobadoEn: 3 }, p('revocado', 5))).toBe(false)
+  expect(planVigente({ planApproved: true, planAprobadoEn: 9 }, p('revocado', 5))).toBe(true)
+})
+
+test('protocoloDeWorker: el plan va por el canal, no por el modo plan', () => {
+  const t = protocoloDeWorker('0. Llamá a EnterPlanMode YA\n6. preguntale a Dani\n' + pasoPlan(true))
+  expect(t).not.toMatch(/EnterPlanMode YA|preguntale a Dani|Presentá el plan con ExitPlanMode/)
+  expect(t).toMatch(/7\. Mandale el plan al orquestador con mcp__orquestador-worker__enviar/)
 })

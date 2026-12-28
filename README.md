@@ -6,7 +6,7 @@ Cinco mods para [Claude Code](https://claude.com/claude-code) que uso a diario. 
 |---|---|
 | [`flujo-work`](flujo-work/) | Flujo por fases. Al arrancar la sesión, Claude entra en modo plan e investiga: bitácora `sesiones/`, memorias, notas de Obsidian y código. Sin plan aprobado no se edita, ni con Edit/Write ni por Bash. Cada fase cierra con un commit propio, sin `Co-Authored-By`, y con la herramienta `cerrar_fase`, que verifica que el commit exista. Nunca hace `git push` ni escribe en el remoto con `gh`: eso lo hace uno. Avisa cuándo conviene `/clear` o `/compact`. Si la sesión es orquestador o corrió `/sin-rol` (mod `orquestador-worker`), no le aplica el protocolo ni el bloqueo sin plan. |
 | [`aviso-fin`](aviso-fin/) | Sonido y notificación de escritorio (`paplay` + `notify-send`) cuando Claude termina, pregunta algo o se queda esperando un permiso de verdad. No avisa mientras hay subagentes trabajando. |
-| [`orquestador-worker`](orquestador-worker/) | Dos sesiones sobre el mismo repo. `/orquestador` revisa lo del worker, mantiene los Google Docs del plan y baja sus copias a `auditoria/docs_google/`; no toca código ni git. `/worker` hace todo lo del repo y nunca edita los Docs ni sus copias. Cada rol queda en el prompt de sistema (sobrevive a `/compact`) y sus límites se aplican con bloqueos. La config de cada repo va en `.claude/equipo.md` (ver [`equipo.ejemplo.md`](orquestador-worker/equipo.ejemplo.md)). |
+| [`orquestador-worker`](orquestador-worker/) | Dos sesiones sobre el mismo repo que se hablan solas. `/orquestador` revisa lo del worker, mantiene los Google Docs del plan y baja sus copias a `auditoria/docs_google/`; no toca código ni git. `/worker` hace todo lo del repo y nunca edita los Docs ni sus copias. Cada rol queda en el prompt de sistema (sobrevive a `/compact`) y sus límites se aplican con bloqueos. El worker no edita hasta que el orquestador le aprueba el plan. La config de cada repo va en `.claude/equipo.md` (ver [`equipo.ejemplo.md`](orquestador-worker/equipo.ejemplo.md)). |
 | [`hud-devo`](hud-devo/) | HUD sobre el prompt: modelo, rama y estado de git, contexto usado, límites de uso, costo y actividad de herramientas y subagentes, con alertas. |
 | [`monitor-terminales`](monitor-terminales/) | Applet en el panel de Cinnamon con todas las terminales de Claude abiertas: cuántas están paradas esperándote (terminó, pregunta, plan para aprobar, pide permiso o se cortó) y un desplegable con cada una; click en una fila y te lleva a esa ventana. Subagentes y shells de fondo no cuentan como parada. La lista sale del registro propio de Claude (`~/.claude/sessions/`), así que aparecen todas las sesiones aunque no corran el mod; el mod suma si la espera es una pregunta o un plan y si el turno se cortó, y deja el applet instalado y en el panel al arrancar. |
 
@@ -47,6 +47,13 @@ Necesita Cinnamon (X11) y `wmctrl`. El click enfoca la ventana exacta en termina
 - `/worker <mensaje>`: la sesión pasa a ser el worker y le manda el pedido.
 - `/rol`: muestra el rol activo (normal, orquestador, worker o sin rol).
 - `/sin-rol`: sesión con poderes: sin rol, sin bloqueos y sin el protocolo de flujo-work. Push y `Co-Authored-By` siguen bloqueados.
+
+El canal entre las dos sesiones son dos herramientas que usa Claude, no uno:
+
+- `enviar`: el orquestador manda `pedido`, `correccion` o `respuesta`; el worker manda `plan`, `informe` o `pregunta`. Encuentra sola a la otra sesión: rol opuesto, viva y en la misma carpeta (o la única en otro worktree del repo).
+- `aprobar_plan`: solo el orquestador. Habilita la edición del worker en `flujo-work`; no aprueba si quedan decisiones pendientes de la persona. Un plan o un pedido nuevo la vuelven a bloquear.
+
+Las decisiones de negocio y funcionalidad, el push, el merge y los comandos que cambian algo en un servidor quedan para la persona. Los dos roles tienen bloqueados `ssh` que escribe, `scp`/`rsync` hacia afuera y `aws` que no sea consulta (por patrones: ayuda, pero no es una garantía). Después de un `/clear` hay que volver a correr el comando del rol.
 
 Sin ningún comando la sesión es «normal»: sin rol, con el protocolo de flujo-work.
 
