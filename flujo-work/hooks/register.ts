@@ -442,6 +442,11 @@ export const register: Register = on => {
 
   on('tool.call', { tool: TOOL }, async ($, e) => {
     const input = e as unknown as { fase: string; resumen: string; repo?: string; sin_commit?: string }
+    // La herramienta está diferida: sin cargar su esquema, Claude puede llamarla vacía
+    const faltan = (['fase', 'resumen'] as const).filter(k => typeof input[k] !== 'string' || !input[k].trim())
+    if (faltan.length) {
+      return { deny: 'flujo-work: fase sin cerrar, falta ' + faltan.join(' y ') + '. Cargá el esquema con ToolSearch (select:' + TOOL + ') y volvé a llamarla con los datos.' }
+    }
     const s = await load($)
     const cwd = await $.session.cwd()
     const repo = !input.repo ? await repoRoot($) : input.repo.startsWith('/') ? input.repo : cwd + '/' + input.repo

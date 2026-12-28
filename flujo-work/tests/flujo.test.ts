@@ -142,6 +142,10 @@ test('flujo completo: protocolo, plan, commit propio, sin push ni Co-Authored-By
   // cerrar_fase pide un commit posterior al cierre anterior (la sesión arrancó en t=1000 s)
   const cerrar = (input: Record<string, string>) => $.tool.call({ tool: 'mcp__flujo-work__cerrar_fase', resumen: 'r', ...input } as never) as Promise<{ deny?: string; result?: unknown }>
   await reloj.advance(10_000)
+  // vacía o a medias no registra nada
+  const vacia = (await $.tool.call({ tool: 'mcp__flujo-work__cerrar_fase' } as never)) as { deny?: string }
+  expect(vacia.deny).toMatch(/falta fase y resumen/)
+  expect((await cerrar({ fase: 'F1', resumen: ' ' })).deny).toMatch(/falta resumen/)
   commit = 'abc1234\n999'
   expect((await cerrar({ fase: 'F1' })).deny).toMatch(/F1 sin cerrar: no veo un commit nuevo en \/home\/dani-h\/work\/control_devo/)
   commit = 'abc1234\n1001'
