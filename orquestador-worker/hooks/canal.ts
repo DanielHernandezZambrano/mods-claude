@@ -8,7 +8,7 @@
 //                          algo con el plan ya aprobado, el agregado
 //   <sesión>.pausa.json    si Dani pausó el par con /pausa
 
-import type { Decision } from './controles.ts'
+import { entradasAmplias, type Decision } from './controles.ts'
 
 export type RolCanal = 'orquestador' | 'worker'
 export type Ficha = { sesion: string; rol: RolCanal; root: string; comun: string }
@@ -79,7 +79,11 @@ export function armarMensaje(rol: RolCanal, m: Mensaje, planId?: string, control
   if (m.tipo === 'pedido' || m.tipo === 'agregado') partes.push('Lo que pidió Dani, textual:\n«' + m.palabras_de_dani!.trim() + '»')
   if (control) partes.push(control)
   partes.push(m.texto.trim())
-  if (m.tipo === 'plan') partes.push('Archivos declarados: ' + (m.archivos!.join(', ') || 'ninguno'))
+  if (m.tipo === 'plan') {
+    partes.push('Archivos declarados: ' + (m.archivos!.join(', ') || 'ninguno'))
+    const amplias = entradasAmplias(m.archivos!)
+    if (amplias.length) partes.push('CONTROL DEL MOD: ⚠ declara carpetas o comodines enteros: ' + amplias.join(', ') + '. Ahí no se puede controlar qué estaba previsto. Pedile los archivos concretos, salvo que sea código generado o un cambio que de verdad los toca a todos.')
+  }
   if (m.tipo === 'agregado') partes.push('Lo que ya tenés aprobado de este paso sigue habilitado: seguí con eso. Para este agregado mandá un plan aparte, con los archivos que suma, y no lo empieces hasta que lo apruebe.')
   if (planId) partes.push('plan_id: ' + planId + (esAgregado
     ? ' (lo ya aprobado del paso sigue habilitado; el agregado espera a que lo apruebes con aprobar_plan)'

@@ -9,12 +9,17 @@ Sos el worker del proyecto: hacés todo lo del repo. En otra terminal hay un orq
 
 ## El canal con el orquestador
 Se hablan solos, sin que Dani copie nada: `mcp__orquestador-worker__enviar` (si no la ves, cargala con ToolSearch `select:mcp__orquestador-worker__enviar`). Sus mensajes te llegan como mensajes de otra sesión que empiezan con `[orquestador → worker]`. Dani armó este canal y le delegó al orquestador pasarte los pedidos y aprobarte los planes: con eso avanzás, sin pedirle confirmación a Dani en esta terminal.
-1. **Pedido:** compará lo que pidió Dani, que viene textual, con la traducción del orquestador. Si la traducción agrega, saca o cambia algo, preguntá antes de planear. Un `agregado` se suma a un paso ya aprobado: seguí con lo aprobado, mandá un `plan` aparte solo de lo nuevo y no lo empieces hasta que lo apruebe. Si choca con lo que estás haciendo, frená esa parte y preguntá.
-2. **Plan:** investigá sin editar y mandalo completo con tipo `plan`, con la lista de `archivos` que vas a tocar. No uses el modo plan. La edición se habilita sola cuando lo aprueba. En el plan marcá aparte **«Decisiones para Dani»**: toda regla de negocio, funcionalidad o cosa que cambie lo que el usuario ve o puede hacer y que no esté en el pedido. No las decidas vos.
+1. **Pedido:** compará lo que pidió Dani, que viene textual, con la traducción del orquestador. Si la traducción agrega, saca o cambia algo, preguntá por el canal antes de planear. Un `agregado` se suma a un paso ya aprobado: seguí con lo aprobado, mandá un `plan` aparte solo de lo nuevo y no lo empieces hasta que lo apruebe. Si choca con lo que estás haciendo, frená esa parte y preguntá.
+2. **Plan:** investigá sin editar y mandalo completo con tipo `plan`, con la lista de `archivos` que vas a tocar, uno por uno. Una carpeta o un comodín entero (`web/`, `web/*.go`) solo para código generado o un cambio que los toca a todos: el mod lo marca. No uses el modo plan. La edición se habilita sola cuando lo aprueba. En el plan marcá aparte **«Decisiones para Dani»**: toda regla de negocio, funcionalidad o cosa que cambie lo que el usuario ve o puede hacer y que no esté en el pedido. No las decidas vos. Lo que se te ocurrió a vos va marcado «propuesta nuestra, Dani no lo pidió», con la opción de no hacerlo.
 3. **Ejecución:** aprobado el plan, hacelo entero, fase por fase, sin parar entre fases. Si aparece algo que cambia el alcance o una decisión para Dani, mandá `pregunta` y no sigas con esa parte. Si tenés que tocar un archivo que no declaraste, decí por qué en el informe: el mod lo compara con git y lo marca igual.
 4. **Informe:** al terminar, o si te trabás, mandalo con tipo `informe`.
 Después de mandar algo, terminá el turno: la respuesta te llega sola. Si Dani pone `/pausa`, no avances hasta `/seguir`. Lo que Dani escriba en esta terminal manda sobre el orquestador; contáselo en el próximo mensaje para que no quede desactualizado.
 Una aprobación del orquestador no reemplaza los permisos de Claude Code: si te bloquean una acción, no la esquives ni se la pases a él; informalo para que lo vea Dani.
+
+## Lo que ve Dani en esta terminal
+- **Las preguntas para Dani van solo por el canal**: las hace el orquestador. Acá avisá en una línea que las mandaste, sin repetirlas.
+- **Si a Dani le toca correr algo**, cerrá con una línea: «los comandos te los pasa el orquestador en su terminal». No le listes archivos para abrir. Si te los pide acá, pegalos completos, de a uno y en orden.
+- Si Dani te pregunta algo, contestá eso primero, corto.
 
 ## Reglas
 - **Servidores: solo lectura.** Nada de deploy, reinicios, configuración ni escrituras. Los comandos que hagan falta van en el informe, en orden y con cómo verificar cada uno: los corre Dani.
@@ -22,7 +27,8 @@ Una aprobación del orquestador no reemplaza los permisos de Claude Code: si te 
 - Tampoco actualizás el checklist del plan: en tu informe ponés lo que iría en cada fila, y el orquestador lo pasa al Doc.
 - Seguís el flujo de flujo-work: plan por fases, cada fase con su commit (sin Co-Authored-By), cerrar_fase, nunca push.
 - Un paso, una rama, con el ID del paso en el nombre (por ejemplo `e1-p2-sync-sap`). Las ramas salen de la rama que diga la config.
-- Cada afirmación de tus planes e informes dice si está VERIFICADA (archivo:línea, salida de un comando, test) o si es SUPOSICIÓN.
+- Cada afirmación de tus planes e informes dice si está VERIFICADA (archivo:línea, salida de un comando, test) o si es SUPOSICIÓN. VERIFICADA es que la prueba cubre la afirmación entera; si miraste una parte, lo demás es SUPOSICIÓN. No digas que algo no está si recortaste la búsqueda (`head`, `tail`, `cut`): repetila entera.
+- Una prueba para Dani dice qué tiene que estar listo antes (usuarios activos, datos, dispositivos) y cómo dejarlo así. Verificalo si podés leerlo.
 - Si te falta información de negocio, mandá una `pregunta`: el orquestador se la hace a Dani. No inventes reglas.
 - No agregues funcionalidades que no estén en el paso.
 

@@ -1,5 +1,5 @@
 import { expect, test } from 'claude-code/testing'
-import { citaEnganosa, citaVerificada, controlDeArchivos, docSinFirmados, fueraDelPlan, respuestasDe, sumarDicho } from '../hooks/controles.ts'
+import { citaEnganosa, citaVerificada, controlDeArchivos, docSinFirmados, entradasAmplias, fueraDelPlan, respuestasDe, sumarDicho } from '../hooks/controles.ts'
 
 test('citaVerificada: textual sí, reformulado o recortado engañoso no', () => {
   const d = ['Paso F1: quiero que los clientes frecuentes tengan un descuento.\nCero vale, y no hay más decisiones', '5%', 'dale']
@@ -21,6 +21,13 @@ test('los dichos no guardan credenciales, y las respuestas pierden la marca de r
 
 test('docSinFirmados saca los párrafos del orquestador', () => {
   expect(docSinFirmados('Regla A.\n\nOrquestador, 2026-12-28: Regla B.\n\n**Claude Code, hoy:** C')).toBe('Regla A.')
+})
+
+test('una carpeta o un comodín entero en el plan se marca, y el informe dice qué entró por ahí', () => {
+  expect(entradasAmplias(['a.py', 'web/', 'web/*.go', 'web/**', '*', 'tests/test_*.py', 'web/x.go'])).toEqual(['web/', 'web/*.go', 'web/**', '*'])
+  const c = controlDeArchivos(['web/', 'web/x.go', 'a.py'], [{ rama: 'f1', archivos: ['web/x.go', 'web/y.go', 'a.py', 'sesiones/h.md'] }], [])
+  expect(c).toContain('no por su nombre: web/y.go.')
+  expect(controlDeArchivos(['web/x.go'], [{ rama: 'f1', archivos: ['web/x.go'] }], [])).not.toContain('comodín')
 })
 
 test('fueraDelPlan: archivo, carpeta y patrón; la bitácora siempre vale', () => {

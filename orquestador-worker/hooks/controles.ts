@@ -104,6 +104,14 @@ function cubre(entrada: string, archivo: string): boolean {
   return archivo === e || archivo.startsWith(e.replace(/\/$/, '') + '/')
 }
 
+/**
+ * Las entradas del plan que cubren una carpeta entera (`web/`, `web/*.go`, `web/**`): ahí el control no puede
+ * distinguir lo previsto de lo agregado. `tests/test_*.py` no cuenta: nombra algo.
+ */
+export function entradasAmplias(plan: readonly string[]): string[] {
+  return plan.map(p => p.trim()).filter(p => p.endsWith('/') || /(?:^|\/)\*+(?:\.\w+)?$/.test(p))
+}
+
 export type Rama = { rama: string; archivos: readonly string[] }
 
 /** Lo que tocó cada rama y no estaba en el plan. La bitácora sesiones/ siempre vale. */
@@ -128,6 +136,10 @@ export function controlDeArchivos(plan: readonly string[], ramas: readonly Rama[
   const lineas = ['CONTROL DEL MOD (sale de git, no del worker):']
   if (!ramas.length) lineas.push('- No hay commits nuevos desde que mandó el plan.')
   else if (!fuera.length) lineas.push('- Commits en ' + ramas.map(r => r.rama).join(', ') + ': todos los archivos estaban en el plan.')
+  const amplias = entradasAmplias(plan)
+  const puntuales = plan.filter(p => !amplias.includes(p.trim()))
+  const porAmplias = [...new Set(ramas.flatMap(r => r.archivos))].filter(a => a && !a.startsWith('sesiones/') && amplias.some(p => cubre(p, a)) && !puntuales.some(p => cubre(p, a)))
+  if (porAmplias.length) lineas.push('- Entraron por una carpeta o un comodín del plan, no por su nombre: ' + porAmplias.slice(0, 40).join(', ') + (porAmplias.length > 40 ? ' y ' + (porAmplias.length - 40) + ' más' : '') + '. Mirá que todos tengan que ver con el pedido.')
   for (const f of fuera) lineas.push('- ⚠ FUERA DEL PLAN en ' + f.rama + ': ' + f.archivos.slice(0, 30).join(', ') + (f.archivos.length > 30 ? ' y ' + (f.archivos.length - 30) + ' más' : ''))
   if (sueltos.length) lineas.push('- Sin commitear: ' + sueltos.slice(0, 20).join(', '))
   if (fuera.length) lineas.push('Miralos en el diff: o tienen un motivo que Dani aceptaría, o se sacan. Contáselo a Dani.')

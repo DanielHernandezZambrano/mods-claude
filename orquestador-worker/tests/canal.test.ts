@@ -24,6 +24,9 @@ test('mensajes: cada rol manda lo suyo y el pedido lleva las palabras de Dani', 
   expect(mensajeInvalido('worker', { tipo: 'plan', paso: 'F1', texto: 'x' })).toMatch(/archivos/)
   expect(mensajeInvalido('worker', { tipo: 'plan', paso: 'F1', texto: 'x', archivos: [] })).toBe(undefined)
   expect(armarMensaje('orquestador', { tipo: 'pedido', paso: 'F1', texto: 'hacé Y', palabras_de_dani: 'quiero Y' })).toMatch(/^\[orquestador → worker\] PEDIDO · F1\n[\s\S]*«quiero Y»[\s\S]*hacé Y/)
+  const plan = (archivos: string[]) => armarMensaje('worker', { tipo: 'plan', paso: 'F1', texto: 'x', archivos }, 'F1-a')
+  expect(plan(['web/*.go', 'a.py'])).toMatch(/comodines enteros: web\/\*\.go\./)
+  expect(plan(['a.py'])).not.toContain('CONTROL DEL MOD')
 })
 
 test('aprobacionInvalida: no aprueba con decisiones de Dani pendientes ni un plan viejo', () => {
