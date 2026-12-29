@@ -1,4 +1,6 @@
 import type { EngineInterface, Register } from 'claude-code'
+import { destinosBash } from './bash.ts'
+import type { Destino } from './bash.ts'
 
 // Flujo de trabajo de Dani en cada sesión:
 //   1. arranque: investigar (bitácora sesiones/, memorias, Obsidian, código) en modo plan
@@ -94,27 +96,14 @@ export function commitConCoautor(comando: string): boolean {
   return new RegExp(GIT + String.raw`commit\b`).test(comando) && /co-authored-by/i.test(comando)
 }
 
-const DESTINO = String.raw`[^\s;&|<>()]+`
-
-/**
- * Archivos que un comando Bash escribiría: redirecciones (`>`, `>>`, `&>`), `tee`, `sed -i` / `perl -i`,
- * `dd of=` y `truncate`. Best effort: no cubre cp, mv ni rm.
- */
+/** Lo que escribe un comando, tal como está escrito. No cubre cp, mv ni rm. */
 export function escriturasBash(comando: string): string[] {
-  // Sin cuerpos de heredoc ni texto entre comillas: un `-m "a > b"` no escribe nada
-  const plano = comando
-    .replace(/<<-?\s*(['"]?)(\w+)\1([^\n]*)\n[\s\S]*?\n[ \t]*\2[ \t]*(?=\n|$)/g, '<<$2$3')
-    .replace(/"(?:[^"\\]|\\.)*"|'[^']*'/g, '""')
-  const destinos: string[] = []
-  for (const m of plano.matchAll(new RegExp(String.raw`(?:^|[^<>])[&\d]?>>?(?!&)\s*(` + DESTINO + ')', 'g'))) destinos.push(m[1])
-  for (const m of plano.matchAll(new RegExp(String.raw`\btee\s+(?:-\S+\s+)*(` + DESTINO + ')', 'g'))) destinos.push(m[1])
-  for (const m of plano.matchAll(new RegExp(String.raw`\bdd\b[^;&|\n]*\bof=(` + DESTINO + ')', 'g'))) destinos.push(m[1])
-  for (const segmento of plano.split(/[;&|\n]+/)) {
-    const t = segmento.trim().split(/\s+/).filter(x => x !== 'sudo')
-    const enLugar = (t[0] === 'sed' || t[0] === 'perl') && t.slice(1).some(x => /^-[^-]*i/.test(x) || x.startsWith('--in-place'))
-    if ((enLugar || t[0] === 'truncate') && t.length > 1) destinos.push(t[t.length - 1])
-  }
-  return destinos
+  return destinosBash(comando, '/').map(d => d.texto)
+}
+
+/** Lo que un comando escribe fuera de los temporales, que son libres también sin plan. */
+export function escriturasFueraDeTmp(comando: string, cwd: string, home = ''): Destino[] {
+  return destinosBash(comando, cwd, home).filter(d => !/^\/(?:tmp|dev)\//.test(d.ruta))
 }
 
 /** Paso 7 del protocolo: con commit por fase solo si la carpeta es un repo git. */
@@ -476,10 +465,12 @@ export const register: Register = on => {
     const falta = await faltaPlan($, s)
     if (falta) {
       const cwd = await $.session.cwd()
-      for (const destino of escriturasBash(e.command)) {
-        const abs = destino.startsWith('/') ? destino : cwd + '/' + destino
-        if (/^\/(?:tmp|dev)\//.test(abs) || isEditAllowed(abs, await rootOf($, abs))) continue
-        return { deny: falta + ' (Este comando escribe ' + destino + ' por Bash.)' }
+      // Si el HOME no se puede leer, el control sigue: un error acá dejaría pasar todo
+      const home = await $.env.get('HOME').then(h => h ?? '', () => '')
+      for (const d of escriturasFueraDeTmp(e.command, cwd, home)) {
+        if (isEditAllowed(d.ruta, await rootOf($, d.ruta))) continue
+        const duda = d.exacta ? '' : ' No puedo saber en qué carpeta cae: si es un temporal, repetilo con la ruta completa.'
+        return { deny: falta + ' (Este comando escribe ' + d.texto + ' por Bash.' + duda + ')' }
       }
     }
     return next(e)

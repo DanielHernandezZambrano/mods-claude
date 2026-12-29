@@ -1,5 +1,5 @@
 import { expect, mock, test } from 'claude-code/testing'
-import { adviceFor, faltanReglas, aliasesDePush, commitConCoautor, cuentaParaProtocolo, escriturasBash, esPush, isEditAllowed, pasoPlan, reglas, sinProtocolo, planVigente, protocoloDeWorker } from '../hooks/register.ts'
+import { adviceFor, faltanReglas, aliasesDePush, commitConCoautor, cuentaParaProtocolo, escriturasBash, escriturasFueraDeTmp, esPush, isEditAllowed, pasoPlan, reglas, sinProtocolo, planVigente, protocoloDeWorker } from '../hooks/register.ts'
 
 const BASE = { started: true, disabled: false, planApproved: true, justCommitted: null }
 
@@ -38,6 +38,28 @@ test('escriturasBash encuentra los archivos que un comando escribe', () => {
   expect(escriturasBash('git commit -m "a > b" -m \'c >> d\'')).toEqual([])
   expect(escriturasBash('sed -n 1,5p x.py; grep -r foo .')).toEqual([])
   expect(escriturasBash('diff <(ls a) <(ls b)')).toEqual([])
+})
+
+test('sin plan, los temporales son libres aunque la ruta venga en una variable', () => {
+  const repo = '/home/dani-h/work/app'
+  const fuera = (c: string) => escriturasFueraDeTmp(c, repo, '/home/dani-h').map(d => d.ruta)
+  // el caso real: una sonda en el scratchpad
+  expect(fuera("S=/tmp/claude-1000/s/1/scratchpad; mkdir -p $S/f14; cd /home/dani-h/work/otro\ncat > $S/f14/test_probe.py <<'E'\nx = 1 > 0\nE")).toEqual([])
+  expect(fuera('S=/tmp/a && echo x > "$S/b c.txt" && echo y | tee ${S}/d')).toEqual([])
+  expect(fuera('cd /tmp/a && echo x > b.txt')).toEqual([])
+  expect(fuera('T=$(mktemp -d); echo x > $T/a')).toEqual([])
+  expect(fuera('make > /dev/null 2>&1')).toEqual([])
+  // el repo sigue cuidado, también con variables, cd o vueltas por /tmp
+  expect(fuera('S=app; echo x > $S/main.py')).toEqual([repo + '/app/main.py'])
+  expect(fuera('S=/tmp/a; S=' + repo + '; echo x > $S/main.py')).toEqual([repo + '/main.py'])
+  expect(fuera('cd /tmp/a; cd ' + repo + ' && echo x > main.py')).toEqual([repo + '/main.py'])
+  expect(fuera('echo x > /tmp/../home/dani-h/work/app/main.py')).toEqual([repo + '/main.py'])
+  expect(fuera('echo x > ~/work/app/main.py')).toEqual([repo + '/main.py'])
+  expect(fuera('sed -i s/a/b/ a.py b.py')).toEqual([repo + '/a.py', repo + '/b.py'])
+  // lo que no se puede saber no pasa por temporal
+  expect(escriturasFueraDeTmp('echo x > $NADIE/main.py', repo).map(d => d.exacta)).toEqual([false])
+  // como hasta ahora, cp, mv, rm y mkdir no se miran
+  expect(fuera('mkdir -p z; cp a b; mv b c; rm c')).toEqual([])
 })
 
 test('esPush: escribir unas instrucciones con git push no es pushear; correrlas sí', () => {
@@ -126,6 +148,9 @@ test('flujo completo: protocolo, plan, commit propio, sin push ni Co-Authored-By
   expect(await deny(edit)).toMatch(/plan aprobado/)
   // Tampoco por Bash; /tmp, /dev y la bitácora sí
   expect(await deny({ tool: 'Bash', command: 'sed -i s/a/b/ app/x.py' })).toMatch(/plan aprobado.*app\/x\.py/)
+  expect(await deny({ tool: 'Bash', command: "S=/tmp/claude/sp; mkdir -p $S/f; cat > $S/f/sonda.py <<'E'\nx\nE" })).toBe(undefined)
+  expect(await deny({ tool: 'Bash', command: 'S=app; echo x > $S/x.py' })).toMatch(/plan aprobado.*\$S\/x\.py/)
+  expect(await deny({ tool: 'Bash', command: 'echo x > $NADIE/x.py' })).toMatch(/ruta completa/)
   expect(await deny({ tool: 'Bash', command: "cat <<'EOF' > app/x.py\nx\nEOF" })).toMatch(/plan aprobado/)
   expect(await deny({ tool: 'Bash', command: 'ls > /tmp/x; git status 2>/dev/null' })).toBe(undefined)
   expect(await deny({ tool: 'Bash', command: 'echo nota >> sesiones/2026-10-16.md' })).toBe(undefined)
