@@ -72,7 +72,7 @@ test('esPush y commitConCoautor reconocen el comando git', () => {
 test('flujo completo: protocolo, plan, commit propio, sin push ni Co-Authored-By', async ($, on) => {
   const reloj = mock.clock(on, { now: 1_000_000 })
   mock.store(on)
-  // `git log -1 --format=%h%n%ct` y `git status --porcelain` del repo
+  // `git log -50 --format=%H %ct` y `git status --porcelain` del repo
   let commit = ''
   let sucio = ''
   on('session.start', (_$, e) => ({ cwd: e.cwd }))
@@ -84,7 +84,8 @@ test('flujo completo: protocolo, plan, commit propio, sin push ni Co-Authored-By
       : argv.includes('sesiones') ? 'sesiones/2026-10-02.md'
       : argv.includes('Proyectos') ? '/home/dani-h/ob_mint/Proyectos/Devos_App.md'
       : argv.includes('--get-regexp') ? 'alias.p push\nalias.st status'
-      : argv.includes(' log -1') ? commit
+      : argv.includes(' show -s ') ? (commit.split('\n').find(l => l.startsWith(argv.split(' ').pop()!.replace('^{commit}', ''))) ?? '')
+      : argv.includes(' log -50') ? commit
       : argv.includes('--porcelain') ? sucio
       : ''
     return { value: { exitCode: 0, stdout: out, stderr: '', isStdoutTruncated: false, isStderrTruncated: false } }
@@ -146,9 +147,9 @@ test('flujo completo: protocolo, plan, commit propio, sin push ni Co-Authored-By
   const vacia = (await $.tool.call({ tool: 'mcp__flujo-work__cerrar_fase' } as never)) as { deny?: string }
   expect(vacia.deny).toMatch(/falta fase y resumen/)
   expect((await cerrar({ fase: 'F1', resumen: ' ' })).deny).toMatch(/falta resumen/)
-  commit = 'abc1234\n999'
+  commit = 'abc1234 999'
   expect((await cerrar({ fase: 'F1' })).deny).toMatch(/F1 sin cerrar: no veo un commit nuevo en \/home\/dani-h\/work\/control_devo/)
-  commit = 'abc1234\n1001'
+  commit = 'abc1234 1001'
   sucio = ' M app/x.py'
   expect(String((await cerrar({ fase: 'F1' })).result)).toMatch(/F1 registrada \(commit abc1234; ojo: quedaron cambios sin commitear/)
   expect(await deny({ tool: 'Write', file_path: '/home/dani-h/work/control_devo/app/y.py', content: '' })).toBe(undefined)
@@ -156,8 +157,20 @@ test('flujo completo: protocolo, plan, commit propio, sin push ni Co-Authored-By
   sucio = ''
   expect((await cerrar({ fase: 'F2' })).deny).toMatch(/F2 sin cerrar/)
   expect(String((await cerrar({ fase: 'F2', sin_commit: 'el mod no tiene git' })).result)).toMatch(/F2 registrada \(sin commit: el mod no tiene git\)/)
-  commit = 'def5678\n1020'
+  commit = 'def5678 1020\nabc1234 1001'
   expect(String((await cerrar({ fase: 'F3', repo: '/home/dani-h/work/otro' })).result)).toMatch(/F3 registrada \(commit def5678\)/)
+  // dos fases commiteadas antes de cerrar: cada una con el suyo, aunque la segunda se cierre después
+  commit = '2222222f 1022\n1111111f 1021\ndef5678 1020\nabc1234 1001\n9999999 900'
+  expect((await cerrar({ fase: 'F4', commit: '--output=x' })).deny).toMatch(/no encuentro el commit --output=x/)
+  expect((await cerrar({ fase: 'F4', commit: '3333333' })).deny).toMatch(/no encuentro el commit 3333333/)
+  expect((await cerrar({ fase: 'F4', commit: 'def5678' })).deny).toMatch(/ya cerró otra fase/)
+  expect((await cerrar({ fase: 'F4', commit: '9999999' })).deny).toMatch(/anterior a esta sesión/)
+  expect(String((await cerrar({ fase: 'F4', commit: '1111111' })).result)).toMatch(/F4 registrada \(commit 1111111\)/)
+  expect(String((await cerrar({ fase: 'F5' })).result)).toMatch(/F5 registrada \(commit 2222222\)/)
+  expect((await cerrar({ fase: 'F6' })).deny).toMatch(/F6 sin cerrar/)
+  // una fase con varios commits los anota todos
+  commit = '5555555 1024\n4444444 1023\n' + commit
+  expect(String((await cerrar({ fase: 'F6' })).result)).toMatch(/F6 registrada \(commits 4444444, 5555555\)/)
 
   // Con /sin-protocolo el push pasa, el Co-Authored-By sigue rechazado
   await $.command.run({ command: 'sin-protocolo' })
@@ -280,7 +293,7 @@ test('las reglas van una vez por sesión, vuelven tras compactar y tras /clear, 
   on('session.usage', () => ({ value: { startedAt: 0, context: { tokens, window: 200_000 }, rateLimits: [] } }) as never)
   on('process.run', (_$, e) => {
     const argv = (e as unknown as { argv: string[] }).argv.join(' ')
-    const stdout = argv.includes('show-toplevel') ? '/r' : argv.includes('log -1') ? 'abc\n1005' : ''
+    const stdout = argv.includes('show-toplevel') ? '/r' : argv.includes('log -50') ? 'abc 1005' : ''
     return { value: { exitCode: 0, stdout, stderr: '', isStdoutTruncated: false, isStderrTruncated: false } }
   })
   on('tool.register', () => ({ value: undefined }) as never)

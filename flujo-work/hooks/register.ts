@@ -24,12 +24,15 @@ type State = {
   justCommitted: string | null
   // Cuándo se cerró la fase anterior (o arrancó la sesión): cerrar_fase pide un commit posterior
   ultimoCierre: number
+  // Desde cuándo valen los commits de esta sesión, y los que ya cerraron una fase
+  desde: number
+  cerrados: string[]
   // Las reglas ya viajaron en un prompt, y el contexto (tokens) que había en ese momento
   reglasEnviadas: boolean
   tokens: number
 }
 
-const FRESH: State = { started: false, disabled: false, planApproved: false, planAprobadoEn: 0, justCommitted: null, ultimoCierre: 0, reglasEnviadas: false, tokens: 0 }
+const FRESH: State = { started: false, disabled: false, planApproved: false, planAprobadoEn: 0, justCommitted: null, ultimoCierre: 0, desde: 0, cerrados: [], reglasEnviadas: false, tokens: 0 }
 
 // --- helpers puros -------------------------------------------------------
 
@@ -178,7 +181,7 @@ const SIN_PLAN_WORKER =
 
 // /clear cambia el id de sesión y con él el estado guardado: el último cierre sobrevive acá, para que
 // un commit hecho antes del /clear siga valiendo para cerrar la fase
-let cierreEnMemoria = 0
+let cierreEnMemoria: Pick<State, 'ultimoCierre' | 'desde' | 'cerrados'> | undefined
 
 async function tokensDeContexto($: EngineInterface): Promise<number | undefined> {
   try {
@@ -198,7 +201,7 @@ async function load($: EngineInterface): Promise<State> {
 }
 
 async function save($: EngineInterface, s: State) {
-  if (s.ultimoCierre) cierreEnMemoria = s.ultimoCierre
+  if (s.ultimoCierre) cierreEnMemoria = { ultimoCierre: s.ultimoCierre, desde: s.desde, cerrados: s.cerrados }
   await $.store.set(await sessionKey($), s)
 }
 
@@ -294,19 +297,44 @@ async function buildProtocol($: EngineInterface): Promise<string> {
   return protocolText(root, esGit, bitacoras, notas, diario, (await rolDeSesion($)) === 'worker')
 }
 
-type Cierre = { ok: true; nota?: string } | { ok: false; motivo: string }
+type Cierre = { ok: true; nota?: string; shas?: string[] } | { ok: false; motivo: string }
 
-/** ¿Hay un commit en `repo` posterior al cierre anterior? `sin_commit` lo exime con un motivo. */
-async function verificarCierre($: EngineInterface, repo: string, desde: number, sinCommit?: string): Promise<Cierre> {
+/** `%H %ct` por línea → los commits desde `desde` (ms) que todavía no cerraron una fase, del más viejo al más nuevo. */
+export function commitsSinCerrar(log: string, desde: number, cerrados: readonly string[]): string[] {
+  return log.split('\n').flatMap(l => {
+    const [sha, ct] = l.trim().split(' ')
+    return sha && Number(ct) * 1000 >= desde && !cerrados.includes(sha) ? [sha] : []
+  }).reverse()
+}
+
+/**
+ * ¿Hay un commit de esta fase en `repo`? Con `commit`, ese; si no, todos los que no cerraron otra fase.
+ * `sin_commit` lo exime con un motivo.
+ */
+async function verificarCierre($: EngineInterface, repo: string, s: State, sinCommit?: string, commit?: string): Promise<Cierre> {
   if (sinCommit) return { ok: true, nota: 'sin commit: ' + sinCommit }
   const root = await sh($, ['git', '-C', repo, 'rev-parse', '--show-toplevel'])
   if (!root) return { ok: true, nota: repo + ' no es un repo git, no se verificó el commit' }
-  const [sha, ct] = (await sh($, ['git', '-C', root, 'log', '-1', '--format=%h%n%ct'])).split('\n')
-  if (!sha || Number(ct) * 1000 < desde) {
-    return { ok: false, motivo: 'no veo un commit nuevo en ' + root + ' desde la fase anterior. Commiteá la fase, o pasá sin_commit con el motivo si no lleva commit.' }
+  const desde = s.desde || s.ultimoCierre
+  const corto = (sha: string) => sha.slice(0, 7)
+  let shas: string[]
+  if (commit) {
+    // Lo que no parece un sha no llega a git: podría ser una opción
+    const linea = /^[0-9a-f]{7,40}$/i.test(commit) ? await sh($, ['git', '-C', root, 'show', '-s', '--format=%H %ct', commit + '^{commit}']) : ''
+    if (!linea) return { ok: false, motivo: 'no encuentro el commit ' + commit + ' en ' + root + '. Pasá el sha que devolvió git commit.' }
+    const sha = linea.split(' ')[0]!
+    if (s.cerrados.includes(sha)) return { ok: false, motivo: 'el commit ' + corto(sha) + ' ya cerró otra fase.' }
+    shas = commitsSinCerrar(linea, desde, s.cerrados)
+    if (!shas.length) return { ok: false, motivo: 'el commit ' + corto(sha) + ' es anterior a esta sesión de trabajo: no es de esta fase.' }
+  } else {
+    shas = commitsSinCerrar(await sh($, ['git', '-C', root, 'log', '-50', '--format=%H %ct']), desde, s.cerrados)
+    if (!shas.length) {
+      return { ok: false, motivo: 'no veo un commit nuevo en ' + root + ' desde la fase anterior. Commiteá la fase, o pasá sin_commit con el motivo si no lleva commit.' }
+    }
   }
   const sucio = await sh($, ['git', '-C', root, 'status', '--porcelain', '--untracked-files=no'])
-  return { ok: true, nota: 'commit ' + sha + (sucio ? '; ojo: quedaron cambios sin commitear en ' + root : '') }
+  const nota = shas.length === 1 ? 'commit ' + corto(shas[0]!) : 'commits ' + shas.map(corto).join(', ')
+  return { ok: true, shas, nota: nota + (sucio ? '; ojo: quedaron cambios sin commitear en ' + root : '') }
 }
 
 // Alias de git que pushean, leídos al arrancar la sesión
@@ -336,13 +364,14 @@ export const register: Register = on => {
     await $.tool.register({
       name: 'cerrar_fase',
       description:
-        'Registra el cierre de una fase del plan, después de validarla, actualizar la bitácora y commitearla (sin Co-Authored-By). Verifica que el repo tenga un commit posterior al cierre anterior; si no, rechaza el cierre. Después seguí con la fase siguiente.',
+        'Registra el cierre de una fase del plan, después de validarla, actualizar la bitácora y commitearla (sin Co-Authored-By). Verifica que el repo tenga un commit que no haya cerrado otra fase; si no, rechaza el cierre. Si ya commiteaste más de una fase, pasá en commit el de esta. Después seguí con la fase siguiente.',
       inputSchema: {
         type: 'object',
         properties: {
           fase: { type: 'string', description: 'Número o nombre corto de la fase, como "F2"' },
           resumen: { type: 'string', description: 'Qué se hizo, cómo se validó y el título del commit, en una o dos líneas' },
           repo: { type: 'string', description: 'Ruta absoluta del repo donde se commiteó, si no es el de la sesión' },
+          commit: { type: 'string', description: 'El sha del commit de esta fase. Hace falta si después commiteaste otra: sin esto se anotan todos los que no cerraron una fase' },
           sin_commit: { type: 'string', description: 'Solo si la fase no lleva commit (por ejemplo, el cambio está fuera de git): el motivo' },
         },
         required: ['fase', 'resumen'],
@@ -358,7 +387,7 @@ export const register: Register = on => {
     aliasesPush = aliasesDePush(await sh($, ['git', 'config', '--get-regexp', '^alias\\.']))
     lastActivity = await $.clock.now()
     const s = await load($)
-    if (!s.ultimoCierre) await save($, { ...s, ultimoCierre: lastActivity })
+    if (!s.ultimoCierre) await save($, { ...s, ultimoCierre: lastActivity, desde: lastActivity })
     $.clock.every(60000, () => void refreshAdvice($))
     return started
   })
@@ -368,7 +397,8 @@ export const register: Register = on => {
   on('prompt.submit', async ($, e, next) => {
     lastActivity = await $.clock.now()
     const s: State = { ...(await load($)), justCommitted: null }
-    if (!s.ultimoCierre) s.ultimoCierre = cierreEnMemoria || lastActivity
+    if (!s.ultimoCierre) Object.assign(s, cierreEnMemoria ?? { ultimoCierre: lastActivity })
+    if (!s.desde) s.desde = s.ultimoCierre
     const context: string[] = []
     if (!s.disabled && !e.command) {
       const conProtocolo = !sinProtocolo(await rolDeSesion($))
@@ -441,7 +471,7 @@ export const register: Register = on => {
   })
 
   on('tool.call', { tool: TOOL }, async ($, e) => {
-    const input = e as unknown as { fase: string; resumen: string; repo?: string; sin_commit?: string }
+    const input = e as unknown as { fase: string; resumen: string; repo?: string; sin_commit?: string; commit?: string }
     // La herramienta está diferida: sin cargar su esquema, Claude puede llamarla vacía
     const faltan = (['fase', 'resumen'] as const).filter(k => typeof input[k] !== 'string' || !input[k].trim())
     if (faltan.length) {
@@ -450,9 +480,9 @@ export const register: Register = on => {
     const s = await load($)
     const cwd = await $.session.cwd()
     const repo = !input.repo ? await repoRoot($) : input.repo.startsWith('/') ? input.repo : cwd + '/' + input.repo
-    const cierre = await verificarCierre($, repo, s.ultimoCierre, input.sin_commit)
+    const cierre = await verificarCierre($, repo, s, input.sin_commit, input.commit?.trim())
     if (!cierre.ok) return { deny: 'flujo-work: fase ' + input.fase + ' sin cerrar: ' + cierre.motivo }
-    await save($, { ...s, justCommitted: input.fase, ultimoCierre: await $.clock.now() })
+    await save($, { ...s, justCommitted: input.fase, desde: s.desde || s.ultimoCierre, ultimoCierre: await $.clock.now(), cerrados: [...s.cerrados, ...(cierre.shas ?? [])].slice(-200) })
     $.ui.toast('✓ Fase ' + input.fase + ' cerrada: ' + input.resumen, { timeoutMs: 8000 })
     await refreshAdvice($)
     return { result: 'Fase ' + input.fase + ' registrada (' + cierre.nota + '). Seguí con la fase siguiente del plan.' }
