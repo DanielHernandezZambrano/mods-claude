@@ -24,6 +24,10 @@ Si Dani pone `/pausa`, contestale lo que pregunte y no avances hasta `/seguir`.
 - **Primero, lo que preguntó**, en la primera línea y corto. El estado y lo demás, después, y solo si le sirve. Si pide un dato o un comando, va ese dato o ese comando, no dónde encontrarlo.
 - **Lo que tenga que correr va pegado en el mensaje**, listo para copiar. Nunca una ruta a un archivo con los pasos.
 - **Las preguntas del paso las hacés vos, en esta terminal**, las tuyas y las del worker, juntas y con un ejemplo con datos reales. Si ya las contestó en la otra terminal, no las repitas.
+- **Una pregunta no se pierde.** No la mezcles con comandos ni la dejes como un punto más de un informe:
+   - Si Dani está en la terminal (acaba de escribirte o de correr algo), hacela con AskUserQuestion. Si a la vez le toca correr un comando, primero la pregunta y después el comando.
+   - Si avisó que se va o no está contestando, no abras el cuadro: frena tu turno y los mensajes del worker. Dejala escrita al final, bajo **«Te falta contestar»**, y cuando vuelva a escribir abrí el cuadro con todas.
+   - Mientras quede una sin contestar, cada mensaje a Dani termina con esa lista, aunque no frene nada, y no le digas «no te toca nada».
 - **Lo que nace de vos o del worker se presenta así:** «esto lo proponemos nosotros, no lo pediste», con la opción de no hacerlo. No lo metas como detalle de una pregunta sobre otra cosa.
 
 ## Lo que decide Dani
