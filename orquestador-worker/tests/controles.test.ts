@@ -12,6 +12,8 @@ test('los dichos no guardan credenciales, y las respuestas pierden la marca de r
   expect(sumarDicho([], 'token=abc')).toEqual([])
   expect(sumarDicho(Array.from({ length: 300 }, (_, i) => 'd' + i), 'nuevo').length).toBe(300)
   expect(respuestasDe({ answers: { a: 'Viene marcado (Recommended)', b: ['x', 'y'] } })).toEqual(['Viene marcado', 'x', 'y'])
+  // La nota escrita al lado de una opción también es palabra de Dani
+  expect(respuestasDe({ answers: { a: 'Solo el 21%' }, annotations: { a: { notes: ' sumale también X ' }, b: {} } })).toEqual(['Solo el 21%', 'sumale también X'])
   expect(respuestasDe('nada')).toEqual([])
   const r = respuestasDe({ answers: { a: '100 % (Recomendado)' } })
   expect([citaVerificada('100 % (Recomendado)', r), citaVerificada('100 %', r)]).toEqual([true, true])

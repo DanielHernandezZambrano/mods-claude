@@ -80,3 +80,12 @@ test('worker: no llega a las copias con cd, variables ni comillas, y lo demás s
     'cd cmd && gofmt -w . > "$LOG"', 'mkdir -p docs/copias2 && touch docs/otro.md',
   ]) expect([c, b('worker', c)]).toEqual([c, undefined])
 })
+
+test('un repo que vive en /tmp se cuida igual; el resto de /tmp sigue libre', () => {
+  const r = '/tmp/x/repo'
+  const b = (rol: 'orquestador' | 'worker', command: string) => bloqueo(rol, { tool: 'Bash', command }, r, r, 'docs/copias', '/home/u')
+  expect(b('orquestador', 'cd docs/copias && echo x > ../../a.py')).toContain('solo escribe en')
+  expect(b('worker', 'cd docs/copias && echo x >> plan.md')).toContain('no escribe en')
+  expect(b('orquestador', 'cd docs/copias && echo x > nota.md; echo y > /tmp/otra/z')).toBeUndefined()
+  expect(b('worker', 'echo x > a.py; echo y > /tmp/otra/z')).toBeUndefined()
+})

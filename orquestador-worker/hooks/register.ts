@@ -124,7 +124,8 @@ export function bloqueo(rol: Rol, e: Llamada, root: string, cwd: string, copias:
     }
     for (const d of destinosBash(comando, cwd, home)) {
       if (ESTADO_CANAL.test(d.ruta) || /\.claude\/state\/orquestador-worker/.test(d.texto)) return NO_ESTADO
-      if (/^\/(?:tmp|dev)\//.test(d.ruta)) continue
+      // Los temporales son libres, salvo que el repo mismo esté en /tmp
+      if (/^\/(?:tmp|dev)\//.test(d.ruta) && !(root && dentro(d.ruta, root))) continue
       const enCopias = dentro(d.ruta, root + '/' + copias)
       // De una ruta que no se conoce entera, el worker solo se frena si el comando nombra las copias
       const dudosa = !d.exacta && !enCopias && (rol === 'orquestador' || (carpeta.startsWith(d.ruta) && comando.includes(copias)))

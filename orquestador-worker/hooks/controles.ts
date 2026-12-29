@@ -21,10 +21,12 @@ export function sumarDicho(dichos: readonly string[], texto: string): string[] {
 // La marca de opción recomendada no es parte de lo que eligió Dani
 const sinMarca = (t: string) => t.replace(/\s*\((?:recommended|recomendad[oa])\)/gi, '')
 
-/** Las respuestas de una AskUserQuestion, cada una como un dicho. */
+/** Las respuestas de una AskUserQuestion y las notas que Dani escribió al lado, cada una como un dicho. */
 export function respuestasDe(resultado: unknown): string[] {
-  const answers = (resultado as { answers?: Record<string, unknown> } | null | undefined)?.answers
-  return Object.values(answers ?? {}).flatMap(v => (typeof v === 'string' ? [v] : Array.isArray(v) ? v.map(String) : [])).map(r => sinMarca(r).trim()).filter(Boolean)
+  const r = resultado as { answers?: Record<string, unknown>; annotations?: Record<string, { notes?: unknown } | undefined> } | null | undefined
+  const elegidas = Object.values(r?.answers ?? {}).flatMap(v => (typeof v === 'string' ? [v] : Array.isArray(v) ? v.map(String) : [])).map(sinMarca)
+  const notas = Object.values(r?.annotations ?? {}).flatMap(n => (typeof n?.notes === 'string' ? [n.notes] : []))
+  return [...elegidas, ...notas].map(x => x.trim()).filter(Boolean)
 }
 
 /**
