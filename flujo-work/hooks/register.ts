@@ -1,6 +1,7 @@
 import type { EngineInterface, Register } from 'claude-code'
-import { destinosBash } from './bash.ts'
+import { destinosBash, normalizarRuta } from './bash.ts'
 import type { Destino } from './bash.ts'
+import { huboCompactacion } from './contexto.ts'
 
 // Flujo de trabajo de Dani en cada sesión:
 //   1. arranque: investigar (bitácora sesiones/, memorias, Obsidian, código) en modo plan
@@ -29,12 +30,11 @@ type State = {
   // Desde cuándo valen los commits de esta sesión, y los que ya cerraron una fase
   desde: number
   cerrados: string[]
-  // Las reglas ya viajaron en un prompt, y el contexto (tokens) que había en ese momento
+  // Las reglas ya viajaron en un prompt
   reglasEnviadas: boolean
-  tokens: number
 }
 
-const FRESH: State = { started: false, disabled: false, planApproved: false, planAprobadoEn: 0, justCommitted: null, ultimoCierre: 0, desde: 0, cerrados: [], reglasEnviadas: false, tokens: 0 }
+const FRESH: State = { started: false, disabled: false, planApproved: false, planAprobadoEn: 0, justCommitted: null, ultimoCierre: 0, desde: 0, cerrados: [], reglasEnviadas: false }
 
 // --- helpers puros -------------------------------------------------------
 
@@ -154,11 +154,6 @@ const RULES_SIN_GIT = [
   '- No esquives los bloqueos editando archivos por Bash (sed -i, heredocs, redirecciones).',
 ].join('\n')
 
-/** ¿Hay que mandar las reglas? Nunca viajaron, o el contexto cayó a menos de la mitad (compactación). */
-export function faltanReglas(s: { reglasEnviadas: boolean; tokens: number }, ahora: number | undefined): boolean {
-  return !s.reglasEnviadas || (ahora !== undefined && s.tokens > 0 && ahora < s.tokens / 2)
-}
-
 /** Reglas de la sesión: las de commit solo si la carpeta es un repo git. */
 export function reglas(esGit: boolean): string {
   return esGit ? RULES : RULES_SIN_GIT
@@ -235,14 +230,6 @@ const SIN_PLAN_WORKER =
 // un commit hecho antes del /clear siga valiendo para cerrar la fase
 let cierreEnMemoria: Pick<State, 'ultimoCierre' | 'desde' | 'cerrados'> | undefined
 
-async function tokensDeContexto($: EngineInterface): Promise<number | undefined> {
-  try {
-    return (await $.session.usage()).context.tokens
-  } catch {
-    return undefined
-  }
-}
-
 async function sessionKey($: EngineInterface): Promise<string> {
   return 'ses:' + (await $.session.id())
 }
@@ -311,7 +298,14 @@ async function rolDeSesion($: EngineInterface): Promise<string> {
   }
 }
 
-export type Permiso = { estado: string; plan: string; at: number }
+export type Permiso = { estado: string; plan: string; at: number; correccion?: { archivos: string[] } }
+
+/** ¿Es uno de los archivos exactos que habilitó una corrección del orquestador? `root`: el repo que lo contiene. */
+export function enCorreccion(permiso: Permiso | null, ruta: string, root: string): boolean {
+  const base = root.replace(/\/$/, '') + '/'
+  const abs = normalizarRuta(ruta)
+  return root !== '' && abs.startsWith(base) && !!permiso?.correccion?.archivos.includes(abs.slice(base.length))
+}
 
 /** ¿Hay plan aprobado? En un worker decide lo más nuevo: el permiso del orquestador o lo que hizo Dani acá. */
 export function planVigente(s: { planApproved: boolean; planAprobadoEn: number }, permiso: Permiso | null): boolean {
@@ -333,6 +327,17 @@ async function faltaPlan($: EngineInterface, s: State): Promise<string | undefin
   if (sinProtocolo(rol)) return undefined
   if (rol !== 'worker') return s.planApproved ? undefined : SIN_PLAN
   return planVigente(s, await permisoDelOrquestador($)) ? undefined : SIN_PLAN_WORKER
+}
+
+/** Lo que se puede escribir sin plan: lo de siempre, y en un worker lo que habilitó una corrección. */
+async function editableSinPlan($: EngineInterface, ruta: string): Promise<boolean> {
+  const root = await rootOf($, ruta)
+  if (isEditAllowed(ruta, root)) return true
+  return (await rolDeSesion($)) === 'worker' && enCorreccion(await permisoDelOrquestador($), ruta, root)
+}
+
+async function reglasDeSesion($: EngineInterface, conProtocolo: boolean): Promise<string[]> {
+  return [...(conProtocolo ? [reglas(await esRepoGit($))] : []), DOCUMENTAR]
 }
 
 async function esRepoGit($: EngineInterface): Promise<boolean> {
@@ -452,6 +457,7 @@ export const register: Register = on => {
     if (!s.ultimoCierre) Object.assign(s, cierreEnMemoria ?? { ultimoCierre: lastActivity })
     if (!s.desde) s.desde = s.ultimoCierre
     const context: string[] = []
+    let conReglas = false
     // El cierre va siempre, también con el flujo apagado
     const origen = e.origin as { kind: string; name?: string }
     if (!e.command && cuentaParaProtocolo(origen) && esCierre(e.text, origen.kind === 'plugin')) context.push(pasosDeCierre(await rolDeSesion($)))
@@ -461,17 +467,28 @@ export const register: Register = on => {
         s.started = true
         if (conProtocolo) context.push(await buildProtocol($))
       }
-      const tokens = await tokensDeContexto($)
-      if (faltanReglas(s, tokens)) {
-        if (conProtocolo) context.push(reglas(await esRepoGit($)))
-        context.push(DOCUMENTAR)
-        s.reglasEnviadas = true
-        s.tokens = tokens ?? 0
+      // Mide siempre, también la primera vez: el máximo tiene que quedar anotado
+      const cayo = await huboCompactacion($)
+      if (cayo || !s.reglasEnviadas) {
+        context.push(...(await reglasDeSesion($, conProtocolo)))
+        s.reglasEnviadas = conReglas = true
       }
     }
     const r = await next(context.length ? { ...e, context: [...(e.context ?? []), ...context] } : e)
     if (!r.drop) await save($, s)
+    // El prompt no salió: las reglas quedan para el próximo
+    else if (conReglas) await save($, { ...(await load($)), reglasEnviadas: false })
     return r
+  })
+
+  // Después de compactar, las reglas vuelven con el resultado de la primera herramienta: la sesión puede
+  // seguir trabajando un rato largo sin que le llegue ningún prompt
+  on('tool.call', async ($, e, next) => {
+    const r = await next(e)
+    if (e.agentId || r.deny) return r
+    const s = await load($)
+    if (s.disabled || !s.reglasEnviadas || !(await huboCompactacion($))) return r
+    return { ...r, context: [...(r.context ?? []), ...(await reglasDeSesion($, !sinProtocolo(await rolDeSesion($))))] }
   })
 
   on('session.measure', async ($, e, next) => {
@@ -500,7 +517,7 @@ export const register: Register = on => {
     const path = String((e as unknown as Record<string, unknown>).file_path ?? (e as unknown as Record<string, unknown>).notebook_path ?? '')
     if (s.disabled) return next(e)
     const falta = await faltaPlan($, s)
-    if (!falta || isEditAllowed(path, await rootOf($, path))) return next(e)
+    if (!falta || (await editableSinPlan($, path))) return next(e)
     return { deny: falta }
   })
 
@@ -520,7 +537,7 @@ export const register: Register = on => {
       // Si el HOME no se puede leer, el control sigue: un error acá dejaría pasar todo
       const home = await $.env.get('HOME').then(h => h ?? '', () => '')
       for (const d of escriturasFueraDeTmp(e.command, cwd, home)) {
-        if (isEditAllowed(d.ruta, await rootOf($, d.ruta))) continue
+        if (await editableSinPlan($, d.ruta)) continue
         const duda = d.exacta ? '' : ' No puedo saber en qué carpeta cae: si es un temporal, repetilo con la ruta completa.'
         return { deny: falta + ' (Este comando escribe ' + d.texto + ' por Bash.' + duda + ')' }
       }

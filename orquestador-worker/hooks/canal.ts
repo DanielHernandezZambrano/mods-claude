@@ -5,7 +5,7 @@
 //   <sesión>.ficha.json    rol y repo de cada sesión con rol (para encontrar a la otra)
 //   <sesión>.permiso.json  estado del plan de un worker; lo lee flujo-work para habilitar la edición. Suma
 //                          los archivos declarados, dónde estaba cada rama al mandar el plan y, si se sumó
-//                          algo con el plan ya aprobado, el agregado
+//                          algo con el plan ya aprobado, el agregado; y los archivos que habilitó una corrección
 //   <sesión>.pausa.json    si Dani pausó el par con /pausa
 
 import { entradasAmplias, type Decision } from './controles.ts'
@@ -21,7 +21,12 @@ export type Permiso = {
   ramas?: Record<string, string>
   /** Algo que se sumó con el plan ya aprobado. `plan` vacío: el worker todavía no mandó el suyo */
   agregado?: { plan: string; archivos: string[] }
+  /** Archivos sueltos que habilitó una corrección de un paso ya aprobado, hasta el informe de ese paso */
+  correccion?: { paso: string; archivos: string[]; ramas: Record<string, string> }
 }
+
+/** Lo que vale para un worker que todavía no mandó nada. `at` en 0: no le gana a un /plan-ok de Dani */
+export const SIN_PERMISO: Permiso = { estado: 'revocado', plan: '', at: 0 }
 
 export const TIPOS: Record<RolCanal, readonly string[]> = {
   orquestador: ['pedido', 'agregado', 'correccion', 'respuesta'],
@@ -67,6 +72,11 @@ export function mensajeInvalido(rol: RolCanal, m: Mensaje): string | undefined {
   if (m.tipo === 'correccion' && !(Array.isArray(m.puntos) && m.puntos.some(p => typeof p === 'string' && p.trim()))) {
     return 'una correccion lleva en puntos el nombre corto de cada cosa que corregís; si repetís un punto, con el mismo nombre. Si no ves ese campo, volvé a cargar el esquema con ToolSearch.'
   }
+  if (m.tipo === 'correccion' && m.archivos !== undefined) {
+    if (!Array.isArray(m.archivos) || !m.archivos.every(a => typeof a === 'string')) return 'archivos es una lista de rutas.'
+    const mal = archivosDeCorreccion(m).filter(a => /[*?]|\/$|^[/~]|(?:^|\/)\.\.(?:\/|$)/.test(a))
+    if (mal.length) return 'en una correccion van archivos exactos, desde la raíz del repo, sin carpetas ni comodines. No sirven: ' + mal.join(', ') + '.'
+  }
   if (m.tipo === 'plan' && !(Array.isArray(m.archivos) && m.archivos.every(a => typeof a === 'string'))) {
     return 'un plan lleva en archivos la lista de lo que vas a crear, cambiar o borrar ([] si no toca ninguno). Si no ves ese campo, volvé a cargar el esquema con ToolSearch.'
   }
@@ -84,6 +94,8 @@ export function armarMensaje(rol: RolCanal, m: Mensaje, planId?: string, control
     const amplias = entradasAmplias(m.archivos!)
     if (amplias.length) partes.push('CONTROL DEL MOD: ⚠ declara carpetas o comodines enteros: ' + amplias.join(', ') + '. Ahí no se puede controlar qué estaba previsto. Pedile los archivos concretos, salvo que sea código generado o un cambio que de verdad los toca a todos.')
   }
+  const paraCorregir = m.tipo === 'correccion' ? archivosDeCorreccion(m) : []
+  if (paraCorregir.length) partes.push('Para esta corrección ya podés editar, sin mandar otro plan: ' + paraCorregir.join(', ') + '. Solo para corregir estos puntos: si hace falta otro archivo o cambia lo que el usuario ve o puede hacer, preguntá antes. Al terminar mandá el informe de ' + m.paso.trim() + ': ahí se cierra.')
   if (m.tipo === 'agregado') partes.push('Lo que ya tenés aprobado de este paso sigue habilitado: seguí con eso. Para este agregado mandá un plan aparte, con los archivos que suma, y no lo empieces hasta que lo apruebe.')
   if (planId) partes.push('plan_id: ' + planId + (esAgregado
     ? ' (lo ya aprobado del paso sigue habilitado; el agregado espera a que lo apruebes con aprobar_plan)'
@@ -96,6 +108,30 @@ export function agregadoInvalido(paso: string, permiso: Permiso | null): string 
   if (permiso?.estado !== 'aprobado' || permiso.paso !== paso.trim()) return 'un agregado se suma a un paso con el plan aprobado, y el worker no tiene uno aprobado de ' + paso.trim() + '. Mandalo como pedido.'
   if (permiso.agregado?.plan) return 'el worker ya mandó el plan de otro agregado (' + permiso.agregado.plan + '): aprobalo o corregilo antes de sumar el siguiente.'
   return undefined
+}
+
+/** Los archivos que nombra una corrección, limpios. */
+export function archivosDeCorreccion(m: Pick<Mensaje, 'archivos'>): string[] {
+  return [...new Set((m.archivos ?? []).map(a => a.trim().replace(/^(?:\.\/)+/, '')).filter(Boolean))]
+}
+
+/**
+ * El permiso del worker con los archivos de una corrección. Si ese paso es el que tiene aprobado, se suman a
+ * su lista; si no (ya pasó a otro, o volvió a planear), quedan aparte y el resto sigue como estaba.
+ */
+export function habilitarCorreccion(p: Permiso | null, paso: string, archivos: readonly string[], ramas: Record<string, string>): Permiso {
+  const base = p ?? SIN_PERMISO
+  if (base.estado === 'aprobado' && base.paso === paso) return { ...base, archivos: sumarArchivos(base, archivos) }
+  const previa = base.correccion?.paso === paso ? base.correccion : undefined
+  return { ...base, correccion: { paso, archivos: sumarArchivos(previa ?? {}, archivos), ramas: previa?.ramas ?? ramas } }
+}
+
+/** Con qué se compara el informe de un paso corregido: lo que habilitó la corrección, más su plan si es el mismo paso. */
+export function conCorreccion(p: Permiso): Permiso {
+  const c = p.correccion!
+  return p.estado === 'aprobado' && p.paso === c.paso
+    ? { ...p, archivos: sumarArchivos(p, c.archivos) }
+    : { ...p, archivos: c.archivos, ramas: c.ramas }
 }
 
 /** El permiso con más archivos declarados, sin repetir. */

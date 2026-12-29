@@ -1,5 +1,6 @@
 import { expect, mock, test } from 'claude-code/testing'
-import { armarPrompt, bloqueo, hayQueInyectar, edicionPermitida, escriturasBash, gitQueEscribe, parseEquipo } from '../hooks/register.ts'
+import { armarPrompt, bloqueo, edicionPermitida, escriturasBash, gitQueEscribe, parseEquipo } from '../hooks/register.ts'
+import { seCompacto } from '../hooks/contexto.ts'
 
 const ROOT = '/home/dani-h/work/coresa_core'
 const COPIAS = 'auditoria/docs_google'
@@ -140,6 +141,19 @@ test('flujo: /orquestador fija el rol, manda el mensaje, bloquea y /sin-rol lo s
   await $.prompt.submit({ text: 'tras compactar' })
   expect(contextos[2]!.join('\n')).toMatch(/ROL ORQUESTADOR/)
 
+  // trabajando sin que llegue ningún mensaje: el contexto crece, se compacta, y vuelven con una herramienta
+  const leer = async (mas: object = {}) => (((await $.tool.call({ tool: 'Read', file_path: '/x', ...mas } as never)) as { context?: string[] }).context ?? []).join('\n')
+  tokens = 355_000
+  expect(await leer()).toBe('')
+  tokens = 120_000
+  expect(await leer({ agentId: 'sub' })).toBe('')
+  // un rechazo no las lleva y no las da por enviadas; dos en paralelo las mandan una sola vez
+  expect(await deny({ tool: 'Edit', file_path: ROOT + '/CLAUDE.md', old_string: 'a', new_string: 'b' })).toMatch(/no edita el repo/)
+  const dos = await Promise.all([leer(), leer()])
+  expect(dos.filter(t => /ROL ORQUESTADOR/.test(t)).length).toBe(1)
+  tokens = 200_000
+  expect(await leer()).toBe('')
+
   expect((await $.command.run({ command: 'rol' } as never)).text).toMatch(/Orquestador en Coresa Core/)
   const sin = await $.command.run({ command: 'sin-rol' } as never)
   expect(sin.text).toMatch(/⚡ Sin rol/)
@@ -174,11 +188,11 @@ test('un comando que choca no impide registrar los demás', async ($, on) => {
   expect(avisos.join('\n')).toMatch(/\/orquestador no se registró/)
 })
 
-test('hayQueInyectar: la primera vez y cuando el contexto cae a menos de la mitad', () => {
-  expect(hayQueInyectar(false, 0, undefined)).toBe(true)
-  expect(hayQueInyectar(true, 50_000, 60_000)).toBe(false)
-  expect(hayQueInyectar(true, 50_000, 26_000)).toBe(false)
-  expect(hayQueInyectar(true, 50_000, 24_000)).toBe(true)
-  expect(hayQueInyectar(true, 50_000, undefined)).toBe(false)
-  expect(hayQueInyectar(true, 0, 1_000)).toBe(false)
+test('seCompacto: el contexto cae a menos de la mitad del máximo', () => {
+  expect(seCompacto(50_000, 60_000)).toBe(false)
+  expect(seCompacto(50_000, 26_000)).toBe(false)
+  expect(seCompacto(50_000, 24_000)).toBe(true)
+  expect(seCompacto(50_000, undefined)).toBe(false)
+  expect(seCompacto(50_000, 0)).toBe(false)
+  expect(seCompacto(0, 1_000)).toBe(false)
 })

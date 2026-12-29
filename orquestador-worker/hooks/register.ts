@@ -1,5 +1,6 @@
 import type { EngineInterface, Register } from 'claude-code'
-import { TIPOS, agregadoInvalido, aprobacionInvalida, armarMensaje, elegirPar, mensajeInvalido, otroRol, parseLineas, sumarArchivos, tocaServidor } from './canal.ts'
+import { TIPOS, agregadoInvalido, aprobacionInvalida, armarMensaje, elegirPar, mensajeInvalido, otroRol, parseLineas, sumarArchivos, tocaServidor, archivosDeCorreccion, conCorreccion, habilitarCorreccion, SIN_PERMISO } from './canal.ts'
+import { empezarAMedir, huboCompactacion } from './contexto.ts'
 import { destinosBash, normalizarRuta } from './bash.ts'
 import type { Aprobacion, Ficha, Mensaje, Par, Permiso } from './canal.ts'
 import { citaVerificada, citasFalsas, controlDeArchivos, parseRamas, permitidaEnPausa, respuestasDe, sumarDicho, ultimosDichos } from './controles.ts'
@@ -149,24 +150,9 @@ export function bloqueo(rol: Rol, e: Llamada, root: string, cwd: string, copias:
 
 // --- estado y entorno ----------------------------------------------------
 
-// inyectado: las reglas ya viajaron como context en un prompt; tokens: el contexto en ese momento;
-// sinRol: corrió /sin-rol (sesión con poderes)
-type Estado = { rol: Rol | null; root: string; copias: string; proyecto: string; prompt: string; inyectado: boolean; tokens: number; sinRol?: boolean }
-const VACIO: Estado = { rol: null, root: '', copias: 'auditoria/docs_google', proyecto: '', prompt: '', inyectado: false, tokens: 0 }
-
-/** ¿Hay que volver a pegar las reglas? Nunca se pegaron, o el contexto cayó a menos de la mitad (compactación). */
-export function hayQueInyectar(inyectado: boolean, tokensAntes: number, tokensAhora: number | undefined): boolean {
-  if (!inyectado) return true
-  return tokensAhora !== undefined && tokensAntes > 0 && tokensAhora < tokensAntes / 2
-}
-
-async function tokensDeContexto($: EngineInterface): Promise<number | undefined> {
-  try {
-    return (await $.session.usage()).context.tokens
-  } catch {
-    return undefined
-  }
-}
+// inyectado: las reglas ya viajaron como context en un prompt; sinRol: corrió /sin-rol (sesión con poderes)
+type Estado = { rol: Rol | null; root: string; copias: string; proyecto: string; prompt: string; inyectado: boolean; sinRol?: boolean }
+const VACIO: Estado = { rol: null, root: '', copias: 'auditoria/docs_google', proyecto: '', prompt: '', inyectado: false }
 
 async function clave($: EngineInterface): Promise<string> {
   return 'rol:' + (await $.session.id())
@@ -252,7 +238,11 @@ async function leerPermiso($: EngineInterface, sesion: string): Promise<Permiso 
 }
 
 async function escribirPermiso($: EngineInterface, sesion: string, estado: Permiso['estado'], plan: string, resto: Partial<Permiso> = {}) {
-  const permiso: Permiso = { ...resto, estado, plan, at: await $.clock.now() }
+  await grabarPermiso($, sesion, { ...resto, estado, plan, at: await $.clock.now() })
+}
+
+/** Sin cambiar `at`: flujo-work lo compara con el /plan-ok de Dani y gana lo último. */
+async function grabarPermiso($: EngineInterface, sesion: string, permiso: Permiso) {
   await $.fs.write((await dirCanal($)) + '/' + sesion + '.permiso.json', JSON.stringify(permiso) + '\n')
 }
 
@@ -415,6 +405,11 @@ async function enviar($: EngineInterface, s: Estado, m: Mensaje): Promise<{ deny
   const par = await buscarPar($, s)
   if (!par.ok) return { deny: 'orquestador-worker: ' + par.motivo }
   let cuenta = ''
+  const paso = m.paso.trim()
+  const paraCorregir = m.tipo === 'correccion' ? archivosDeCorreccion(m) : []
+  if (paraCorregir.length && !(await leerRegistro($, s.root)).some(r => r.tipo === 'aprobado' && r.paso === paso)) {
+    return { deny: 'orquestador-worker: archivos en una correccion habilita la edición, y solo vale para un paso con un plan que ya aprobaste. De ' + paso + ' no hay ninguno: mandá la correccion sin archivos y esperá el plan.' }
+  }
   if (m.tipo === 'correccion') {
     const c = sumarCorreccion(await leerPuntos($, s.root), m.puntos!)
     await guardarPuntos($, s.root, c.puntos)
@@ -437,11 +432,13 @@ async function enviar($: EngineInterface, s: Estado, m: Mensaje): Promise<{ deny
     esAgregado = previo?.estado === 'aprobado' && previo.paso === m.paso.trim() && previo.agregado !== undefined
     const ramas = (previo?.estado !== 'revocado' && previo?.paso === m.paso.trim() && previo.ramas) || (await ramasDe($, s.root))
     if (esAgregado) await escribirPermiso($, yo, 'aprobado', previo!.plan, { ...previo, agregado: { plan: planId, archivos: m.archivos! } })
-    else await escribirPermiso($, yo, 'pendiente', planId, { paso: m.paso.trim(), archivos: m.archivos!, ramas })
+    else await escribirPermiso($, yo, 'pendiente', planId, { paso: m.paso.trim(), archivos: m.archivos!, ramas, ...(previo?.correccion ? { correccion: previo.correccion } : {}) })
   }
   // Un pedido nuevo necesita su propio plan: lo aprobado antes no vale
   if (m.tipo === 'pedido') {
-    await escribirPermiso($, par.sesion, 'revocado', '')
+    // Salvo una corrección a medias de otro paso: sigue valiendo para los archivos que nombró
+    const c = (await leerPermiso($, par.sesion))?.correccion
+    await escribirPermiso($, par.sesion, 'revocado', '', c && c.paso !== paso ? { correccion: c } : {})
     await guardarPuntos($, s.root, [])
   }
   // Un agregado se suma a lo aprobado: el worker sigue trabajando mientras planea lo nuevo
@@ -453,16 +450,28 @@ async function enviar($: EngineInterface, s: Estado, m: Mensaje): Promise<{ deny
     const { estado, plan, at: _at, ...resto } = permiso!
     deshacer = () => escribirPermiso($, par.sesion, estado, plan, resto)
   }
-  const revision = m.tipo === 'informe' ? await control($, s, await leerPermiso($, yo)) : undefined
+  if (paraCorregir.length) {
+    const antes = await leerPermiso($, par.sesion)
+    await grabarPermiso($, par.sesion, habilitarCorreccion(antes, paso, paraCorregir, await ramasDe($, s.root)))
+    deshacer = () => grabarPermiso($, par.sesion, antes ?? SIN_PERMISO)
+  }
+  const mio = m.tipo === 'informe' ? await leerPermiso($, yo) : null
+  const corregido = mio?.correccion?.paso === paso ? mio.correccion : undefined
+  const revision = m.tipo === 'informe' ? await control($, s, corregido ? conCorreccion(mio!) : mio) : undefined
   const fallo = await mandar($, par.sesion, armarMensaje(rol, m, planId, revision, esAgregado))
   if (fallo) {
     await deshacer?.()
     return { deny: 'orquestador-worker: el mensaje no llegó: ' + fallo }
   }
+  // Con el informe se termina lo que habilitó la corrección
+  if (corregido) {
+    const { correccion: _c, ...sin } = mio!
+    await grabarPermiso($, yo, sin)
+  }
   await anotar($, s, {
     tipo: m.tipo,
     paso: m.paso.trim(),
-    resumen: (revision?.includes('⚠') ? '⚠ con archivos fuera del plan · ' : '') + (conCita ? '«' + resumir(m.palabras_de_dani!) + '»' : m.tipo === 'correccion' ? resumir(m.puntos!.join(', ')) : resumir(m.texto)),
+    resumen: (revision?.includes('⚠') ? '⚠ con archivos fuera del plan · ' : '') + (conCita ? '«' + resumir(m.palabras_de_dani!) + '»' : m.tipo === 'correccion' ? resumir(m.puntos!.join(', ')) + (paraCorregir.length ? ' · habilita ' + paraCorregir.join(', ') : '') : resumir(m.texto)),
   })
   return { result: 'Enviado al ' + otroRol(rol) + '.' + cuenta + ' Terminá tu turno: la respuesta te llega sola, no consultes ni esperes en un bucle.' }
 }
@@ -530,7 +539,7 @@ const HERRAMIENTAS = [
         paso: { type: 'string', description: 'ID del paso, como F3.1a' },
         texto: { type: 'string', description: 'El mensaje completo. La otra sesión no ve tu conversación' },
         palabras_de_dani: { type: 'string', description: 'Obligatorio en un pedido o un agregado: lo que pidió Dani, copiado textual, sin traducir, resumir ni agregar nada. El mod lo compara con lo que escribió; para saltear una parte, «…»' },
-        archivos: { type: 'array', items: { type: 'string' }, description: 'Obligatorio en un plan: rutas desde la raíz del repo que se van a crear, cambiar o borrar. Vale una carpeta terminada en / o un patrón con *, pero solo lo que de verdad vas a tocar. Al mandar el informe, el mod marca lo que quedó afuera' },
+        archivos: { type: 'array', items: { type: 'string' }, description: 'Obligatorio en un plan: rutas desde la raíz del repo que se van a crear, cambiar o borrar. Vale una carpeta terminada en / o un patrón con *, pero solo lo que de verdad vas a tocar. Al mandar el informe, el mod marca lo que quedó afuera. Opcional en una correccion de un paso que ya aprobaste: los archivos exactos que el worker puede editar para corregirlo, sin mandar otro plan' },
         puntos: { type: 'array', items: { type: 'string' }, description: 'Obligatorio en una correccion: nombre corto de cada cosa que corregís. Si es la misma que ya pediste, exactamente el mismo nombre: el mod cuenta hasta 3 por punto' },
       },
       required: ['tipo', 'paso', 'texto'],
@@ -582,9 +591,9 @@ async function activar($: EngineInterface, rol: Rol, mensaje: string, escritoPor
     // Las reglas viajan ya en el context de este comando (abajo): el prompt que manda el propio mod
     // con $.prompt.submit no pasa por su propio hook prompt.submit
     inyectado: true,
-    tokens: (await tokensDeContexto($)) ?? 0,
   }
   await guardar($, estado)
+  await empezarAMedir($)
   await publicarRol($, rol)
   await publicarFicha($, rol, root)
   // La sesión que entra a un par en pausa entra en pausa
@@ -678,18 +687,20 @@ export const register: Register = on => {
 
   // Las reglas del rol viajan como context de un prompt: cc-plugin-sec-default saltea prompt.compose
   // en los mods de tier user, así que no pueden ir en el prompt de sistema. /orquestador y /worker
-  // las mandan en el context del comando; este hook las vuelve a pegar en el primer prompt de Dani
-  // después de una compactación (el resumen las borra). La detecta por la caída de tokens: el evento
-  // session.compact también lo saltean.
+  // las mandan en el context del comando; después de una compactación (el resumen las borra) vuelven
+  // con lo primero que pase: un prompt, acá, o el resultado de una herramienta, más abajo. Un mensaje que
+  // llega con la sesión trabajando no alcanza: entra al turno en curso y no siempre trae el context.
   on('prompt.submit', async ($, e, next) => {
     const s = await cargar($)
     if (!s.rol || e.command) return next(e)
     if (esDani(e.origin)) await anotarDichos($, s, [e.text])
     mostrarEstado($, s, await enPausa($, await $.session.id()))
-    const ahora = await tokensDeContexto($)
-    if (!hayQueInyectar(s.inyectado, s.tokens, ahora)) return next(e)
+    // Mide siempre, también la primera vez: el máximo tiene que quedar anotado
+    const cayo = await huboCompactacion($)
+    if (s.inyectado && !cayo) return next(e)
     const r = await next({ ...e, context: [...(e.context ?? []), s.prompt] })
-    if (!r.drop) await guardar($, { ...s, inyectado: true, tokens: ahora ?? 0 })
+    // Si el prompt no salió, las reglas tampoco: quedan para el próximo
+    if (s.inyectado === !!r.drop) await guardar($, { ...(await cargar($)), inyectado: !r.drop })
     return r
   })
 
@@ -703,7 +714,13 @@ export const register: Register = on => {
       return { deny: 'orquestador-worker: Dani puso /pausa. No busques otra forma: terminá el turno y esperá a que corra /seguir.' }
     }
     const motivo = bloqueo(s.rol, e as unknown as Llamada, s.root, await $.session.cwd(), s.copias, (await $.env.get('HOME')) ?? '')
-    return motivo ? { deny: motivo } : next(e)
+    if (motivo) return { deny: motivo }
+    const r = await next(e)
+    // Un subagente tiene su propio contexto, y un rechazo no puede llevar las reglas: van con la próxima
+    if (e.agentId || r.deny || !s.inyectado || !(await huboCompactacion($))) return r
+    // El rol pudo cambiar mientras corría la herramienta
+    const { rol, prompt } = await cargar($)
+    return rol ? { ...r, context: [...(r.context ?? []), prompt] } : r
   })
 
   // Las respuestas de Dani a las preguntas también son sus palabras

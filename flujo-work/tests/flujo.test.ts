@@ -1,5 +1,5 @@
 import { expect, mock, test } from 'claude-code/testing'
-import { adviceFor, faltanReglas, aliasesDePush, commitConCoautor, cuentaParaProtocolo, DOCUMENTAR, esCierre, pasosDeCierre, escriturasBash, escriturasFueraDeTmp, esPush, isEditAllowed, pasoPlan, reglas, sinProtocolo, planVigente, protocoloDeWorker } from '../hooks/register.ts'
+import { adviceFor, enCorreccion, aliasesDePush, commitConCoautor, cuentaParaProtocolo, DOCUMENTAR, esCierre, pasosDeCierre, escriturasBash, escriturasFueraDeTmp, esPush, isEditAllowed, pasoPlan, reglas, sinProtocolo, planVigente, protocoloDeWorker } from '../hooks/register.ts'
 
 const BASE = { started: true, disabled: false, planApproved: true, justCommitted: null }
 
@@ -389,8 +389,51 @@ test('las reglas van una vez por sesión, vuelven tras compactar y tras /clear, 
   expect(String(r.result)).toMatch(/F1 registrada \(commit abc/)
 })
 
-test('faltanReglas', () => {
-  expect(faltanReglas({ reglasEnviadas: false, tokens: 0 }, undefined)).toBe(true)
-  expect(faltanReglas({ reglasEnviadas: true, tokens: 50 }, 60)).toBe(false)
-  expect(faltanReglas({ reglasEnviadas: true, tokens: 50 }, 20)).toBe(true)
+test('una corrección habilita solo los archivos que nombra', () => {
+  const p = { estado: 'revocado', plan: '', at: 0, correccion: { archivos: ['tests/a.py'] } }
+  expect(enCorreccion(p, '/r-f1/tests/a.py', '/r-f1')).toBe(true)
+  expect(enCorreccion(p, '/r-f1/tests/../tests/a.py', '/r-f1/')).toBe(true)
+  for (const [ruta, root] of [['/r-f1/tests/b.py', '/r-f1'], ['/r-f1/tests/a.py/x', '/r-f1'], ['/otro/tests/a.py', '/r-f1'], ['/tests/a.py', '']] as const) expect(enCorreccion(p, ruta, root)).toBe(false)
+  expect(enCorreccion({ ...p, correccion: undefined }, '/r-f1/tests/a.py', '/r-f1')).toBe(false)
+  expect(enCorreccion(null, '/r-f1/tests/a.py', '/r-f1')).toBe(false)
+})
+
+test('worker sin plan: edita lo de la corrección, por Edit y por Bash, y nada más; las reglas vuelven con una herramienta', async ($, on) => {
+  mock.clock(on, { now: 1_000 })
+  mock.store(on)
+  mock.env(on, { HOME: '/h' })
+  let tokens = 50_000
+  let rol = 'worker'
+  on('session.start', (_$, e) => ({ cwd: e.cwd }))
+  on('session.id', () => ({ value: 'w' }))
+  on('session.cwd', () => ({ value: '/r' }))
+  on('session.usage', () => ({ value: { startedAt: 0, context: { tokens, window: 400_000 }, rateLimits: [] } }) as never)
+  on('process.run', (_$, e) => ({ value: { exitCode: 0, stdout: (e as unknown as { argv: string[] }).argv.includes('--show-toplevel') ? '/r' : '', stderr: '', isStdoutTruncated: false, isStderrTruncated: false } }))
+  on('fs.read', (_$, e) => {
+    const path = String((e as unknown as { path: string }).path)
+    if (path.endsWith('orquestador-worker/w')) return { value: rol } as never
+    if (path.endsWith('w.permiso.json')) return { value: JSON.stringify({ estado: 'revocado', plan: '', at: 0, correccion: { paso: 'F1', archivos: ['a.py'], ramas: {} } }) } as never
+    throw new Error('ENOENT')
+  })
+  on('tool.register', () => ({ value: undefined }) as never)
+  on('command.register', () => ({ value: undefined }) as never)
+  on('prompt.submit', (_$, e) => ({ text: e.text, context: e.context }))
+  on('tool.call', () => ({ result: 'ok' }) as never)
+  await $.session.start({ cwd: '/r', surface: 'terminal', isInteractive: true })
+  const llamar = async (input: object) => (await $.tool.call(input as never)) as { deny?: string; context?: string[] }
+  const editar = async (file_path: string) => (await llamar({ tool: 'Edit', file_path, old_string: 'a', new_string: 'b' })).deny
+  expect(await editar('/r/a.py')).toBe(undefined)
+  expect(await editar('/r/b.py')).toMatch(/flujo-work/)
+  expect((await llamar({ tool: 'Bash', command: 'sed -i s/x/y/ a.py' })).deny).toBe(undefined)
+  expect((await llamar({ tool: 'Bash', command: 'sed -i s/x/y/ a.py b.py' })).deny).toMatch(/b\.py/)
+  rol = ''
+  expect(await editar('/r/a.py')).toMatch(/flujo-work/)
+  rol = 'worker'
+
+  await $.prompt.submit({ text: 'x', wait: false, origin: { kind: 'composer' } } as never)
+  tokens = 355_000
+  expect((await llamar({ tool: 'Read', file_path: '/x' })).context).toBe(undefined)
+  tokens = 120_000
+  expect((await llamar({ tool: 'Read', file_path: '/x' })).context!.join('\n')).toMatch(/con DOS -m[\s\S]*Documentar y cerrar/)
+  expect((await llamar({ tool: 'Read', file_path: '/x' })).context).toBe(undefined)
 })

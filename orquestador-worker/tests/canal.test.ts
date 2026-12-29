@@ -201,6 +201,39 @@ test('enviar y aprobar_plan: el orquestador manda, aprueba y el permiso queda es
   const informe = enviados[enviados.length - 1]!.text
   expect(informe).toMatch(/INFORME · F1\n\nCONTROL DEL MOD[\s\S]*FUERA DEL PLAN en f1: b\.py\n- Sin commitear: c\.py\n[\s\S]*hice a\.py/)
 
+  // una corrección de un paso ya aprobado habilita los archivos que nombra, aunque el worker esté con otro
+  ses = orquestador
+  await llamar(ENVIAR, { tipo: 'pedido', paso: 'F3', texto: 'x', palabras_de_dani: 'quiero un descuento para clientes frecuentes' })
+  const corregirCon = (paso: string, archivos: unknown) => llamar(ENVIAR, { tipo: 'correccion', paso, texto: 'arreglá el test', puntos: ['ci rojo'], archivos })
+  expect((await corregirCon('F3', ['t.py'])).deny).toMatch(/ya aprobaste/)
+  for (const mal of ['tests/', 'tests/*.py', '/etc/x', '../x.py']) expect((await corregirCon('F1', [mal])).deny).toMatch(/archivos exactos/)
+  expect((await corregirCon('F1', 't.py')).deny).toMatch(/lista de rutas/)
+  const antes = permiso()
+  expect(antes).toEqual({ estado: 'revocado', plan: '', at: 1_000 })
+  llega = false
+  expect((await corregirCon('F1', ['t.py'])).deny).toMatch(/no llegó/)
+  expect(permiso()).toEqual(antes)
+  llega = true
+  expect((await corregirCon('F1', ['./t.py'])).result).toMatch(/Enviado/)
+  expect(enviados.at(-1)!.text).toMatch(/ya podés editar, sin mandar otro plan: t\.py\./)
+  const correccion = { paso: 'F1', archivos: ['t.py'], ramas: { main: 'aaaaaaa', f1: 'bbbbbbb' } }
+  expect(permiso()).toEqual({ ...antes, correccion })
+  // sigue a medias aunque el worker mande el plan de lo otro; se cierra con el informe de ese paso
+  ses = 'w'
+  await llamar(ENVIAR, { tipo: 'plan', paso: 'F3', texto: 'x', archivos: ['z.py'] })
+  expect(permiso()).toMatchObject({ estado: 'pendiente', paso: 'F3', correccion })
+  disco[CANAL + 'w.permiso.json'] = JSON.stringify({ ...permiso(), correccion: { ...correccion, ramas: PLAN.ramas } })
+  await llamar(ENVIAR, { tipo: 'informe', paso: 'F1', texto: 'corregido' })
+  expect(enviados.at(-1)!.text).toMatch(/FUERA DEL PLAN en f1: a\.py, b\.py/)
+  expect(permiso()).toMatchObject({ estado: 'pendiente', paso: 'F3', archivos: ['z.py'] })
+  expect(permiso().correccion).toBe(undefined)
+  // si ese paso es el que tiene aprobado, se suman a su lista
+  ses = orquestador
+  disco[CANAL + 'w.permiso.json'] = JSON.stringify({ ...PLAN, estado: 'aprobado' })
+  await llamar(ENVIAR, { tipo: 'correccion', paso: 'F1', texto: 'x', puntos: ['otro'], archivos: ['t.py'] })
+  expect(permiso()).toEqual({ ...PLAN, estado: 'aprobado', archivos: ['a.py', 't.py'] })
+  ses = 'w'
+
   // pausa: las dos sesiones, para todo lo que no sea mirar; la levanta solo Dani
   expect((await $.command.run({ command: 'pausa', args: '', origin: dani } as never)).text).toMatch(/las dos sesiones/)
   expect(JSON.parse(disco[CANAL + 'o.pausa.json']!).pausado).toBe(true)
