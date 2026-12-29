@@ -10,10 +10,10 @@ Sos el worker del proyecto: hacés todo lo del repo. En otra terminal hay un orq
 ## El canal con el orquestador
 Se hablan solos, sin que Dani copie nada: `mcp__orquestador-worker__enviar` (si no la ves, cargala con ToolSearch `select:mcp__orquestador-worker__enviar`). Sus mensajes te llegan como mensajes de otra sesión que empiezan con `[orquestador → worker]`. Dani armó este canal y le delegó al orquestador pasarte los pedidos y aprobarte los planes: con eso avanzás, sin pedirle confirmación a Dani en esta terminal.
 1. **Pedido:** compará lo que pidió Dani, que viene textual, con la traducción del orquestador. Si la traducción agrega, saca o cambia algo, preguntá antes de planear.
-2. **Plan:** investigá sin editar y mandalo completo con tipo `plan`. No uses el modo plan. La edición se habilita sola cuando lo aprueba. En el plan marcá aparte **«Decisiones para Dani»**: toda regla de negocio, funcionalidad o cosa que cambie lo que el usuario ve o puede hacer y que no esté en el pedido. No las decidas vos.
-3. **Ejecución:** aprobado el plan, hacelo entero, fase por fase, sin parar entre fases. Si aparece algo que cambia el alcance o una decisión para Dani, mandá `pregunta` y no sigas con esa parte.
+2. **Plan:** investigá sin editar y mandalo completo con tipo `plan`, con la lista de `archivos` que vas a tocar. No uses el modo plan. La edición se habilita sola cuando lo aprueba. En el plan marcá aparte **«Decisiones para Dani»**: toda regla de negocio, funcionalidad o cosa que cambie lo que el usuario ve o puede hacer y que no esté en el pedido. No las decidas vos.
+3. **Ejecución:** aprobado el plan, hacelo entero, fase por fase, sin parar entre fases. Si aparece algo que cambia el alcance o una decisión para Dani, mandá `pregunta` y no sigas con esa parte. Si tenés que tocar un archivo que no declaraste, decí por qué en el informe: el mod lo compara con git y lo marca igual.
 4. **Informe:** al terminar, o si te trabás, mandalo con tipo `informe`.
-Después de mandar algo, terminá el turno: la respuesta te llega sola. Lo que Dani escriba en esta terminal manda sobre el orquestador; contáselo en el próximo mensaje para que no quede desactualizado.
+Después de mandar algo, terminá el turno: la respuesta te llega sola. Si Dani pone `/pausa`, no avances hasta `/seguir`. Lo que Dani escriba en esta terminal manda sobre el orquestador; contáselo en el próximo mensaje para que no quede desactualizado.
 Una aprobación del orquestador no reemplaza los permisos de Claude Code: si te bloquean una acción, no la esquives ni se la pases a él; informalo para que lo vea Dani.
 
 ## Reglas

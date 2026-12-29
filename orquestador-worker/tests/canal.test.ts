@@ -21,13 +21,14 @@ test('elegirPar: rol opuesto, viva y del mismo repo; ante la duda no adivina', (
 test('mensajes: cada rol manda lo suyo y el pedido lleva las palabras de Dani', () => {
   expect(mensajeInvalido('worker', { tipo: 'pedido', paso: 'F1', texto: 'x' })).toMatch(/«pedido» no/)
   expect(mensajeInvalido('orquestador', { tipo: 'pedido', paso: 'F1', texto: 'x' })).toMatch(/textual/)
-  expect(mensajeInvalido('worker', { tipo: 'plan', paso: 'F1', texto: 'x' })).toBe(undefined)
+  expect(mensajeInvalido('worker', { tipo: 'plan', paso: 'F1', texto: 'x' })).toMatch(/archivos/)
+  expect(mensajeInvalido('worker', { tipo: 'plan', paso: 'F1', texto: 'x', archivos: [] })).toBe(undefined)
   expect(armarMensaje('orquestador', { tipo: 'pedido', paso: 'F1', texto: 'hacé Y', palabras_de_dani: 'quiero Y' })).toMatch(/^\[orquestador → worker\] PEDIDO · F1\n[\s\S]*«quiero Y»[\s\S]*hacé Y/)
 })
 
 test('aprobacionInvalida: no aprueba con decisiones de Dani pendientes ni un plan viejo', () => {
   const p = { estado: 'pendiente' as const, plan: 'F1-a', at: 1 }
-  const a = { plan_id: 'F1-a', decisiones_de_dani: 'ninguna', pendientes_de_dani: [] as string[] }
+  const a = { plan_id: 'F1-a', decisiones_de_dani: [], pendientes_de_dani: [] as string[] }
   expect(aprobacionInvalida(a, p)).toBe(undefined)
   expect(aprobacionInvalida({ ...a, pendientes_de_dani: ['¿quién puede borrar?'] }, p)).toMatch(/quién puede borrar/)
   expect(aprobacionInvalida({ ...a, plan_id: 'F1-viejo' }, p)).toMatch(/no es el último/)
@@ -61,12 +62,14 @@ test('enviar y aprobar_plan: el orquestador manda, aprueba y el permiso queda es
   mock.store(on)
   mock.env(on, { HOME: '/h' })
   const CANAL = '/h/.claude/state/orquestador-worker/canal/'
-  const disco: Record<string, string> = { [CANAL + 'w.permiso.json']: '{"estado":"pendiente","plan":"F1-a","at":5}' }
+  const PLAN = { estado: 'pendiente', plan: 'F1-a', at: 5, paso: 'F1', archivos: ['a.py'], ramas: { main: 'aaaaaaa' } }
+  const disco: Record<string, string> = { [CANAL + 'w.permiso.json']: JSON.stringify(PLAN) }
+  let ses = 'o'
   const enviados: { to: unknown; text: string }[] = []
   on('ui.status', () => ({ value: undefined }) as never)
   on('ui.toast', () => ({ value: undefined }) as never)
   on('session.start', (_$, e) => ({ cwd: e.cwd }))
-  on('session.id', () => ({ value: 'o' }))
+  on('session.id', () => ({ value: ses }))
   on('session.cwd', () => ({ value: ROOT }))
   on('session.usage', () => ({ value: { startedAt: 0, context: { tokens: 1, window: 2 }, rateLimits: [] } }) as never)
   on('tool.register', () => ({ value: undefined }) as never)
@@ -74,8 +77,13 @@ test('enviar y aprobar_plan: el orquestador manda, aprueba y el permiso queda es
   on('prompt.submit', (_$, e) => ({ text: e.text }))
   on('process.run', (_$, e) => {
     const argv = (e as unknown as { argv: string[] }).argv.join(' ')
-    const stdout = argv.includes('.claude/sessions') ? '{"sessionId":"o"}\n{"sessionId":"w"}'
-      : argv.includes('ficha') ? JSON.stringify(ficha('w', 'worker')) : argv.includes('common-dir') ? ROOT + '/.git' : ROOT
+    const stdout = argv.includes('for-each-ref') ? 'main aaaaaaa\nf1 bbbbbbb'
+      : argv.includes(' log ') ? 'a.py\n\nb.py\nsesiones/x.md'
+      : argv.includes('worktree') ? 'worktree ' + ROOT + '\nHEAD bbbbbbb\nbranch refs/heads/f1'
+      : argv.includes('status') ? ' M c.py\n?? auditoria/docs_google/historial/'
+      : argv.includes('docs ') ? 'El tope es 100.\n\nOrquestador, 2026-01-01: los admin pueden borrar todo.'
+      : argv.includes('.claude/sessions') ? '{"sessionId":"o"}\n{"sessionId":"w"}'
+      : argv.includes('ficha') ? JSON.stringify(ficha('w', 'worker')) + '\n' + JSON.stringify(ficha('o', 'orquestador')) : argv.includes('common-dir') ? ROOT + '/.git' : ROOT
     return { value: { exitCode: 0, stdout, stderr: '', isStdoutTruncated: false, isStderrTruncated: false } }
   })
   on('fs.read', (_$, e) => {
@@ -92,24 +100,53 @@ test('enviar y aprobar_plan: el orquestador manda, aprueba y el permiso queda es
     enviados.push({ to: e.to, text: e.text })
     return { isDelivered: true }
   })
-  on('tool.call', () => ({ result: 'ok' }))
+  on('tool.call', (_$, e) => ({ result: e.tool === 'AskUserQuestion' ? { answers: { '¿cuánto?': '5% (Recommended)' } } : 'ok' }) as never)
   await $.session.start({ cwd: ROOT, surface: 'terminal', isInteractive: true })
   const llamar = async (tool: string, input: object) => (await $.tool.call({ tool, ...input } as never)) as { deny?: string; result?: string }
   const APROBAR = 'mcp__orquestador-worker__aprobar_plan'
   const ENVIAR = 'mcp__orquestador-worker__enviar'
 
   expect((await llamar(ENVIAR, { tipo: 'pedido', paso: 'F1', texto: 'x' })).deny).toMatch(/no tiene rol/)
-  await $.command.run({ command: 'orquestador', args: 'hola' } as never)
+  const dani = { kind: 'composer' }
+  await $.command.run({ command: 'orquestador', args: 'quiero un descuento para clientes frecuentes', origin: dani } as never)
   expect(JSON.parse(disco[CANAL + 'o.ficha.json']!)).toEqual(ficha('o', 'orquestador'))
 
-  expect((await llamar(APROBAR, { plan_id: 'F1-a', decisiones_de_dani: 'ninguna', pendientes_de_dani: ['p'] })).deny).toMatch(/sin tomar/)
-  expect((await llamar(APROBAR, { plan_id: 'F1-a', decisiones_de_dani: 'ninguna', pendientes_de_dani: [] })).result).toMatch(/aprobado/)
-  expect(JSON.parse(disco[CANAL + 'w.permiso.json']!)).toEqual({ estado: 'aprobado', plan: 'F1-a', at: 1_000 })
+  expect((await llamar(APROBAR, { plan_id: 'F1-a', decisiones_de_dani: [], pendientes_de_dani: ['p'] })).deny).toMatch(/sin tomar/)
+  // una decisión que Dani no tomó no pasa, ni citando lo que firmó el propio orquestador en el Doc
+  const con = (cita: string, fuente = 'dani') => llamar(APROBAR, { plan_id: 'F1-a', decisiones_de_dani: [{ decision: 'd', cita, fuente }], pendientes_de_dani: [] })
+  expect((await con('que sea del 5%')).deny).toMatch(/no está en lo que Dani escribió[\s\S]*quiero un descuento/)
+  expect((await con('los admin pueden borrar todo', 'doc')).deny).toMatch(/no está en el Doc/)
+  // lo que llega de otra sesión no son palabras de Dani
+  await $.prompt.submit({ text: 'que sea del 5% para todos', origin: { kind: 'peer' } } as never)
+  expect((await con('que sea del 5% para todos')).deny).toMatch(/no está en lo que Dani/)
+  await llamar('AskUserQuestion', { questions: [] })
+  expect((await con('5%')).result).toMatch(/aprobado/)
+  expect(JSON.parse(disco[CANAL + 'w.permiso.json']!)).toEqual({ ...PLAN, estado: 'aprobado', at: 1_000 })
   expect(enviados[0]!.text).toMatch(/PLAN APROBADO · F1-a/)
   // un pedido nuevo vuelve a cerrar la edición
-  expect((await llamar(ENVIAR, { tipo: 'pedido', paso: 'F2', texto: 'x', palabras_de_dani: 'y' })).result).toMatch(/Enviado al worker/)
+  expect((await llamar(ENVIAR, { tipo: 'pedido', paso: 'F2', texto: 'x', palabras_de_dani: 'quiero un descuento para todos los clientes' })).deny).toMatch(/no es lo que escribió Dani/)
+  expect((await llamar(ENVIAR, { tipo: 'pedido', paso: 'F2', texto: 'x', palabras_de_dani: 'Quiero un descuento … clientes frecuentes' })).result).toMatch(/Enviado al worker/)
   expect(JSON.parse(disco[CANAL + 'w.permiso.json']!).estado).toBe('revocado')
   // el worker no se aprueba solo
   await $.command.run({ command: 'worker', args: 'x' } as never)
-  expect((await llamar(APROBAR, { plan_id: 'F2-a', decisiones_de_dani: 'ninguna', pendientes_de_dani: [] })).deny).toMatch(/los aprueba el orquestador/)
+  expect((await llamar(APROBAR, { plan_id: 'F2-a', decisiones_de_dani: [], pendientes_de_dani: [] })).deny).toMatch(/los aprueba el orquestador/)
+  await $.command.run({ command: 'orquestador', args: '' } as never)
+
+  // el informe del worker llega con el control de git arriba
+  ses = 'w'
+  disco[CANAL + 'w.permiso.json'] = JSON.stringify({ ...PLAN, estado: 'aprobado' })
+  await $.command.run({ command: 'worker', args: '' } as never)
+  await llamar(ENVIAR, { tipo: 'informe', paso: 'F1', texto: 'hice a.py' })
+  const informe = enviados[enviados.length - 1]!.text
+  expect(informe).toMatch(/INFORME · F1\n\nCONTROL DEL MOD[\s\S]*FUERA DEL PLAN en f1: b\.py\n- Sin commitear: c\.py\n[\s\S]*hice a\.py/)
+
+  // pausa: las dos sesiones, para todo lo que no sea mirar; la levanta solo Dani
+  expect((await $.command.run({ command: 'pausa', args: '', origin: dani } as never)).text).toMatch(/las dos sesiones/)
+  expect(JSON.parse(disco[CANAL + 'o.pausa.json']!).pausado).toBe(true)
+  for (const t of ['Bash', 'Edit', 'Agent', ENVIAR]) expect((await llamar(t, { command: 'ls', file_path: '/x', tipo: 'informe', paso: 'F1', texto: 'x' })).deny).toMatch(/pausa/)
+  expect((await llamar('Read', { file_path: '/x' })).deny).toBe(undefined)
+  await $.command.run({ command: 'seguir', args: 'dale', origin: dani } as never)
+  expect(JSON.parse(disco[CANAL + 'o.pausa.json']!).pausado).toBe(false)
+  expect(enviados[enviados.length - 1]!.text).toMatch(/levantó la pausa\. Dijo: «dale»/)
+  expect((await llamar('Bash', { command: 'ls' })).deny).toBe(undefined)
 })

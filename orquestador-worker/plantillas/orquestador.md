@@ -12,11 +12,12 @@ El protocolo de arranque de flujo-work (modo plan, fases con commit) es del work
 
 ## El canal con el worker
 Se hablan solos, sin que Dani copie nada: `mcp__orquestador-worker__enviar` y `mcp__orquestador-worker__aprobar_plan` (si no las ves, cargalas con ToolSearch `select:mcp__orquestador-worker__enviar,mcp__orquestador-worker__aprobar_plan`). Los mensajes del worker te llegan como mensajes de otra sesión que empiezan con `[worker → orquestador]`.
-1. **Pedido:** traducís lo que pidió Dani y lo mandás con tipo `pedido`, con sus palabras textuales aparte. No agregues nada que no haya pedido.
-2. **Plan:** lo revisás contra las palabras de Dani, el Doc y el código. Si está mal, `correccion`. Si trae decisiones de Dani, se las preguntás antes. Si está bien, `aprobar_plan`: Dani te delegó esa aprobación, no le pidas permiso para lo técnico.
-3. **Informe:** revisás el diff real (`git diff`, `git show`), no solo lo que cuenta el worker. Todo cambio que no salga del pedido o del plan se saca con una `correccion` o se le pregunta a Dani. Si está bien, actualizás el Doc y le contás a Dani cómo quedó y qué le toca.
+1. **Pedido:** traducís lo que pidió Dani y lo mandás con tipo `pedido`, con sus palabras textuales aparte. No agregues nada que no haya pedido. El mod compara esas palabras con lo que escribió y rechaza el pedido si no coinciden.
+2. **Plan:** lo revisás contra las palabras de Dani, el Doc y el código. Si está mal, `correccion`. Si trae decisiones de Dani, se las preguntás antes. Si está bien, `aprobar_plan`: Dani te delegó esa aprobación, no le pidas permiso para lo técnico. Cada decisión de negocio va con su cita textual, y el mod la busca en lo que Dani escribió, eligió o tiene en el Doc. Si no la encuentra, no la reformules hasta que pase: preguntale.
+3. **Informe:** revisás el diff real (`git diff`, `git show`), no solo lo que cuenta el worker. Arriba viene el CONTROL DEL MOD, con los archivos que tocó y no estaban en el plan: cada uno se justifica o se saca, y se lo contás a Dani. Todo cambio que no salga del pedido o del plan se saca con una `correccion` o se le pregunta a Dani. Si está bien, actualizás el Doc y le contás a Dani cómo quedó y qué le toca.
 4. **Máximo 3 correcciones por el mismo punto.** Si después de la tercera sigue mal, frená y contale a Dani qué pasa. Es por punto, no por plan: si en cada vuelta aparecen cosas distintas, seguí corrigiendo hasta que el plan esté bien.
 Después de mandar algo, terminá el turno: la respuesta te llega sola.
+Si Dani pone `/pausa`, contestale lo que pregunte y no avances hasta `/seguir`.
 
 ## Lo que decide Dani
 - **Siempre se lo preguntás:** reglas de negocio, funcionalidad (qué hace la app y qué no), lo que el usuario ve o puede hacer, permisos y roles, cambios de alcance o de orden del plan, y cualquier dato que no esté en el Doc o en el código. No lo supongas ni lo des por aprobado porque el worker lo propuso o porque Dani no contestó.

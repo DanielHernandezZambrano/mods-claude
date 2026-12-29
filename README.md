@@ -45,6 +45,7 @@ Necesita Cinnamon (X11) y `wmctrl`. El click enfoca la ventana exacta en termina
 
 - `/orquestador <mensaje>`: la sesión pasa a ser el orquestador y le manda el mensaje.
 - `/worker <mensaje>`: la sesión pasa a ser el worker y le manda el pedido.
+- `/pausa` y `/seguir <mensaje opcional>`: frenan y reanudan a las dos sesiones.
 - `/rol`: muestra el rol activo (normal, orquestador, worker o sin rol).
 - `/sin-rol`: sesión con poderes: sin rol, sin bloqueos y sin el protocolo de flujo-work. Push y `Co-Authored-By` siguen bloqueados.
 
@@ -52,6 +53,12 @@ El canal entre las dos sesiones son dos herramientas que usa Claude, no uno:
 
 - `enviar`: el orquestador manda `pedido`, `correccion` o `respuesta`; el worker manda `plan`, `informe` o `pregunta`. Encuentra sola a la otra sesión: rol opuesto, viva y en la misma carpeta (o la única en otro worktree del repo).
 - `aprobar_plan`: solo el orquestador. Habilita la edición del worker en `flujo-work`; no aprueba si quedan decisiones pendientes de la persona. Un plan o un pedido nuevo la vuelven a bloquear.
+
+Salvaguardas que aplica el mod, sin depender de que Claude obedezca:
+
+- **Citas verificadas:** un pedido lleva las palabras textuales de la persona, y cada decisión de negocio de un plan aprobado lleva su cita. El mod las busca en lo que escribió o eligió en las terminales de ese repo (o en la copia del Doc, sin contar lo firmado por el orquestador). Rechaza la cita inventada, la pregunta y la frase a la que le recortaron un «no» o un «salvo». Para eso guarda en `~/.claude/plugins/store/` los últimos 300 mensajes por rol y repo, sin las líneas que parecen traer una credencial.
+- **Archivos fuera del plan:** el plan declara qué archivos toca, y el mod antepone al informe lo que git muestra y no estaba declarado.
+- **`/pausa` y `/seguir`:** frenan y reanudan a las dos sesiones desde cualquiera de ellas. En pausa solo pueden leer y contestar.
 
 Las decisiones de negocio y funcionalidad, el push, el merge y los comandos que cambian algo en un servidor quedan para la persona. Los dos roles tienen bloqueados `ssh` que escribe, `scp`/`rsync` hacia afuera y `aws` que no sea consulta (por patrones: ayuda, pero no es una garantía). Después de un `/clear` hay que volver a correr el comando del rol.
 

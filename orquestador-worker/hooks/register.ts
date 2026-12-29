@@ -1,6 +1,8 @@
 import type { EngineInterface, Register } from 'claude-code'
 import { TIPOS, aprobacionInvalida, armarMensaje, elegirPar, mensajeInvalido, otroRol, parseLineas, tocaServidor } from './canal.ts'
 import type { Aprobacion, Ficha, Mensaje, Par, Permiso } from './canal.ts'
+import { citaVerificada, citasFalsas, controlDeArchivos, parseRamas, permitidaEnPausa, respuestasDe, sumarDicho, ultimosDichos } from './controles.ts'
+import type { Rama } from './controles.ts'
 
 // Dos sesiones sobre el mismo repo (el método de Dani):
 //   /orquestador: lee, revisa, mantiene los Google Docs del plan y baja sus copias; no toca código ni git
@@ -260,9 +262,99 @@ async function leerPermiso($: EngineInterface, sesion: string): Promise<Permiso 
   return texto === null ? null : (parseLineas<Permiso>(texto)[0] ?? null)
 }
 
-async function escribirPermiso($: EngineInterface, sesion: string, estado: Permiso['estado'], plan: string) {
-  const permiso: Permiso = { estado, plan, at: await $.clock.now() }
+async function escribirPermiso($: EngineInterface, sesion: string, estado: Permiso['estado'], plan: string, resto: Partial<Permiso> = {}) {
+  const permiso: Permiso = { ...resto, estado, plan, at: await $.clock.now() }
   await $.fs.write((await dirCanal($)) + '/' + sesion + '.permiso.json', JSON.stringify(permiso) + '\n')
+}
+
+// --- lo que dijo Dani ----------------------------------------------------
+// Por repo y no por sesión: sobrevive a /clear. Una lista por rol, para que las dos sesiones no se pisen.
+
+const claveDichos = (root: string, rol: Rol) => 'dichos:' + rol + ':' + root
+
+/** Lo tipeado por la persona (terminal o Remote Control). Nunca lo de otra sesión, otro mod o el modelo. */
+const esDani = (origin: { kind: string } | undefined) => origin?.kind === 'composer' || origin?.kind === 'bridge'
+
+async function leerDichos($: EngineInterface, root: string): Promise<string[]> {
+  const listas = await Promise.all((['worker', 'orquestador'] as const).map(async rol => ((await $.store.get(claveDichos(root, rol))) as string[] | undefined) ?? []))
+  return listas.flat()
+}
+
+async function anotarDichos($: EngineInterface, s: { rol: Rol | null; root: string }, textos: readonly string[]) {
+  if (!s.rol) return
+  const k = claveDichos(s.root, s.rol)
+  let dichos = ((await $.store.get(k)) as string[] | undefined) ?? []
+  for (const t of textos) dichos = sumarDicho(dichos, t)
+  await $.store.set(k, dichos)
+}
+
+// --- control de archivos -------------------------------------------------
+
+async function ramasDe($: EngineInterface, root: string): Promise<Record<string, string>> {
+  return parseRamas(await sh($, ['git', '-C', root, 'for-each-ref', '--format=%(refname:short) %(objectname)', 'refs/heads']))
+}
+
+/** Compara con git lo que se tocó desde que el worker mandó el plan. Vacío si no hay con qué comparar. */
+async function control($: EngineInterface, s: Estado, permiso: Permiso | null): Promise<string | undefined> {
+  if (!permiso?.archivos || !permiso.ramas) return undefined
+  const antes = permiso.ramas
+  const ahora = await ramasDe($, s.root)
+  if (!Object.keys(ahora).length) return undefined
+  const ramas: Rama[] = []
+  for (const [rama, sha] of Object.entries(ahora)) {
+    if (antes[rama] === sha) continue
+    const salida = await sh($, ['git', '-C', s.root, '-c', 'core.quotePath=false', 'log', '--ignore-missing', '--name-only', '--format=', sha, '--not', ...new Set(Object.values(antes))])
+    const archivos = salida.split('\n').filter(Boolean)
+    if (archivos.length) ramas.push({ rama, archivos })
+  }
+  // Las ramas viven en cualquiera de los worktrees: se mira cada uno donde está una rama que cambió
+  const arboles = (await sh($, ['git', '-C', s.root, 'worktree', 'list', '--porcelain'])).split('\n\n').flatMap(b => {
+    const dir = /^worktree (.+)$/m.exec(b)?.[1]
+    const rama = /^branch refs\/heads\/(.+)$/m.exec(b)?.[1]
+    return dir && rama && ramas.some(r => r.rama === rama) ? [dir] : []
+  })
+  const sueltos: string[] = []
+  for (const dir of arboles) {
+    const estado = await $.process.run(['git', '-C', dir, '-c', 'core.quotePath=false', 'status', '--porcelain'], { timeoutMs: 5000 })
+    for (const l of estado.stdout.split('\n')) {
+      const archivo = l.slice(3)
+      if (archivo && !(archivo + '/').startsWith(s.copias + '/')) sueltos.push((dir === s.root ? '' : dir + '/') + archivo)
+    }
+  }
+  return controlDeArchivos(permiso.archivos, ramas, sueltos)
+}
+
+// --- pausa ---------------------------------------------------------------
+
+async function enPausa($: EngineInterface, sesion: string): Promise<boolean> {
+  const texto = await leer($, (await dirCanal($)) + '/' + sesion + '.pausa.json')
+  return texto !== null && parseLineas<{ pausado: boolean }>(texto)[0]?.pausado === true
+}
+
+async function ponerPausa($: EngineInterface, sesion: string, pausado: boolean) {
+  await $.fs.write((await dirCanal($)) + '/' + sesion + '.pausa.json', JSON.stringify({ pausado }) + '\n')
+}
+
+function mostrarEstado($: EngineInterface, s: Estado, pausado: boolean) {
+  if (s.rol) $.ui.status((pausado ? '⏸ EN PAUSA · ' : '') + ETIQUETA[s.rol] + ' · ' + s.proyecto)
+}
+
+async function pausar($: EngineInterface, s: Estado, pausado: boolean, mensaje: string): Promise<{ text: string; context?: string[] }> {
+  const par = await buscarPar($, s)
+  await ponerPausa($, await $.session.id(), pausado)
+  if (par.ok) await ponerPausa($, par.sesion, pausado)
+  mostrarEstado($, s, pausado)
+  const solo = par.ok ? '' : ' Solo en esta sesión: ' + par.motivo
+  if (pausado) {
+    return {
+      text: '⏸ En pausa' + (par.ok ? ' las dos sesiones' : '') + ': sin mensajes, ediciones ni comandos hasta /seguir. Lo que ya estaba corriendo termina.' + solo,
+      context: ['Dani puso /pausa. Contestale lo que pregunte, pero no avances con el trabajo hasta que corra /seguir.'],
+    }
+  }
+  const texto = 'Dani corrió /seguir: se levantó la pausa. ' + (mensaje ? 'Dijo: «' + mensaje + '»' : 'Seguí donde estabas; si no tenías nada pendiente, no hagas nada.')
+  const fallo = par.ok ? await mandar($, par.sesion, texto) : undefined
+  $.clock.after(0, () => void $.prompt.submit({ text: texto }))
+  return { text: '▶ Sin pausa: ' + (par.ok ? 'siguen las dos sesiones.' : 'sigue esta sesión.') + solo + (fallo ? ' No pude avisarle a la otra: ' + fallo : '') }
 }
 
 /** Manda por el canal. El motivo si no llegó. */
@@ -275,17 +367,27 @@ async function enviar($: EngineInterface, s: Estado, m: Mensaje): Promise<{ deny
   const rol = s.rol!
   const invalido = mensajeInvalido(rol, m)
   if (invalido) return { deny: 'orquestador-worker: ' + invalido }
+  if (m.tipo === 'pedido') {
+    const dichos = await leerDichos($, s.root)
+    if (!citaVerificada(m.palabras_de_dani!, dichos)) {
+      return { deny: 'orquestador-worker: eso no es lo que escribió Dani. palabras_de_dani va copiado textual, sin agregados tuyos.\n' + ultimosDichos(dichos) }
+    }
+  }
   const par = await buscarPar($, s)
   if (!par.ok) return { deny: 'orquestador-worker: ' + par.motivo }
   let planId: string | undefined
+  const yo = await $.session.id()
   if (m.tipo === 'plan') {
     // Un plan nuevo vuelve a cerrar la edición hasta que lo aprueben
     planId = m.paso.trim().replace(/\s+/g, '-') + '-' + (await $.clock.now()).toString(36)
-    await escribirPermiso($, await $.session.id(), 'pendiente', planId)
+    // Si ya venía trabajando en este paso, se sigue comparando desde el principio del paso
+    const previo = await leerPermiso($, yo)
+    const ramas = (previo?.estado !== 'revocado' && previo?.paso === m.paso.trim() && previo.ramas) || (await ramasDe($, s.root))
+    await escribirPermiso($, yo, 'pendiente', planId, { paso: m.paso.trim(), archivos: m.archivos!, ramas })
   }
   // Un pedido nuevo necesita su propio plan: lo aprobado antes no vale
   if (m.tipo === 'pedido') await escribirPermiso($, par.sesion, 'revocado', '')
-  const fallo = await mandar($, par.sesion, armarMensaje(rol, m, planId))
+  const fallo = await mandar($, par.sesion, armarMensaje(rol, m, planId, m.tipo === 'informe' ? await control($, s, await leerPermiso($, yo)) : undefined))
   if (fallo) return { deny: 'orquestador-worker: el mensaje no llegó: ' + fallo }
   return { result: 'Enviado al ' + otroRol(rol) + '. Terminá tu turno: la respuesta te llega sola, no consultes ni esperes en un bucle.' }
 }
@@ -294,20 +396,33 @@ async function aprobar($: EngineInterface, s: Estado, a: Aprobacion & { nota?: s
   if (s.rol !== 'orquestador') return { deny: 'orquestador-worker: los planes los aprueba el orquestador (o Dani con /plan-ok).' }
   const par = await buscarPar($, s)
   if (!par.ok) return { deny: 'orquestador-worker: ' + par.motivo }
-  const invalida = aprobacionInvalida(a, await leerPermiso($, par.sesion))
+  const permiso = await leerPermiso($, par.sesion)
+  const invalida = aprobacionInvalida(a, permiso)
   if (invalida) return { deny: 'orquestador-worker: ' + invalida }
-  await escribirPermiso($, par.sesion, 'aprobado', a.plan_id)
+  const dichos = await leerDichos($, s.root)
+  const doc = await sh($, ['bash', '-c', 'cat "$1"/*.md 2>/dev/null; true', 'docs', s.root + '/' + s.copias])
+  const falsas = citasFalsas(a.decisiones_de_dani, dichos, doc)
+  if (falsas.length) {
+    return {
+      deny: 'orquestador-worker: no se aprueba. Citas que no sirven:\n' +
+        falsas.map(f => '- ' + f.decision.decision + ', «' + f.decision.cita + '»: ' + f.motivo).join('\n') + '\nSi Dani lo decidió, copiá la frase completa. Si no, preguntáselo: no lo decidas vos.\n' + ultimosDichos(dichos),
+    }
+  }
+  const { estado: _e, plan: _p, at: _a, ...resto } = permiso!
+  await escribirPermiso($, par.sesion, 'aprobado', a.plan_id, resto)
   const fallo = await mandar($, par.sesion, [
     '[orquestador → worker] PLAN APROBADO · ' + a.plan_id,
     'La edición quedó habilitada. Hacé el plan completo, fase por fase, y mandá el informe al terminar.',
-    'Decisiones de Dani que aplican: ' + a.decisiones_de_dani.trim(),
+    a.decisiones_de_dani.length
+      ? 'Decisiones de Dani que aplican:\n' + a.decisiones_de_dani.map(d => '- ' + d.decision.trim() + ' («' + d.cita.trim() + '»' + (d.fuente === 'doc' ? ', del Doc' : '') + ')').join('\n')
+      : 'Este plan no tiene decisiones de Dani. Si te aparece una, preguntá.',
     ...(a.nota?.trim() ? [a.nota.trim()] : []),
   ].join('\n\n'))
   if (fallo) {
-    await escribirPermiso($, par.sesion, 'pendiente', a.plan_id)
+    await escribirPermiso($, par.sesion, 'pendiente', a.plan_id, resto)
     return { deny: 'orquestador-worker: la aprobación no llegó y quedó sin efecto: ' + fallo }
   }
-  $.ui.toast('✓ Plan aprobado: ' + a.plan_id, { timeoutMs: 8000 })
+  $.ui.toast('✓ Plan aprobado: ' + a.plan_id + ' · ' + (a.decisiones_de_dani.length ? a.decisiones_de_dani.length + ' decisiones tuyas' : 'el orquestador dice que no hay decisiones tuyas'), { timeoutMs: 8000 })
   return { result: 'Plan ' + a.plan_id + ' aprobado y avisado al worker. Contale a Dani en dos líneas qué se aprobó y terminá tu turno.' }
 }
 
@@ -323,7 +438,8 @@ const HERRAMIENTAS = [
         tipo: { type: 'string', enum: [...TIPOS.orquestador, ...TIPOS.worker] },
         paso: { type: 'string', description: 'ID del paso, como F3.1a' },
         texto: { type: 'string', description: 'El mensaje completo. La otra sesión no ve tu conversación' },
-        palabras_de_dani: { type: 'string', description: 'Obligatorio en un pedido: lo que pidió Dani, copiado textual, sin traducir ni resumir' },
+        palabras_de_dani: { type: 'string', description: 'Obligatorio en un pedido: lo que pidió Dani, copiado textual, sin traducir, resumir ni agregar nada. El mod lo compara con lo que escribió; para saltear una parte, «…»' },
+        archivos: { type: 'array', items: { type: 'string' }, description: 'Obligatorio en un plan: rutas desde la raíz del repo que se van a crear, cambiar o borrar. Vale una carpeta terminada en / o un patrón con *, pero solo lo que de verdad vas a tocar. Al mandar el informe, el mod marca lo que quedó afuera' },
       },
       required: ['tipo', 'paso', 'texto'],
     },
@@ -337,7 +453,19 @@ const HERRAMIENTAS = [
       type: 'object',
       properties: {
         plan_id: { type: 'string', description: 'El plan_id que vino con el plan' },
-        decisiones_de_dani: { type: 'string', description: 'Qué decidió Dani de negocio o funcionalidad en este plan, citando sus palabras o el Doc; «ninguna: el plan no cambia lo que ve o hace el usuario» si es así' },
+        decisiones_de_dani: {
+          type: 'array',
+          description: 'Toda decisión de negocio o funcionalidad que use este plan, con la prueba de que la tomó Dani. [] solo si el plan no cambia lo que el usuario ve o puede hacer',
+          items: {
+            type: 'object',
+            properties: {
+              decision: { type: 'string', description: 'Qué se decidió' },
+              cita: { type: 'string', description: 'Copiado textual: lo que Dani escribió, la opción que eligió, o el texto del Doc. El mod lo busca' },
+              fuente: { type: 'string', enum: ['dani', 'doc'], description: 'dani: lo escribió o eligió en una terminal. doc: está en la copia del Doc, y no lo firmaste vos' },
+            },
+            required: ['decision', 'cita', 'fuente'],
+          },
+        },
         pendientes_de_dani: { type: 'array', items: { type: 'string' }, description: 'Decisiones de Dani que faltan. Si hay alguna, el plan no se aprueba' },
         nota: { type: 'string', description: 'Aclaraciones técnicas para el worker' },
       },
@@ -346,7 +474,7 @@ const HERRAMIENTAS = [
   },
 ]
 
-async function activar($: EngineInterface, rol: Rol, mensaje: string) {
+async function activar($: EngineInterface, rol: Rol, mensaje: string, escritoPorDani: boolean) {
   const root = await repoRoot($)
   const md = await leer($, root + '/.claude/equipo.md')
   const equipo = md === null ? null : parseEquipo(md)
@@ -365,12 +493,18 @@ async function activar($: EngineInterface, rol: Rol, mensaje: string) {
   await guardar($, estado)
   await publicarRol($, rol)
   await publicarFicha($, rol, root)
-  $.ui.status(ETIQUETA[rol] + ' · ' + estado.proyecto)
+  // La sesión que entra a un par en pausa entra en pausa
+  const par = await buscarPar($, estado)
+  const pausado = (await enPausa($, await $.session.id())) || (par.ok && (await enPausa($, par.sesion)))
+  if (pausado) await ponerPausa($, await $.session.id(), true)
+  mostrarEstado($, estado, pausado)
+  if (escritoPorDani && mensaje.trim()) await anotarDichos($, estado, [mensaje])
   const texto = mensaje.trim() || (rol === 'orquestador'
     ? 'Arrancá como orquestador: hacé lo de «Al empezar la sesión» y decime cómo estamos.'
     : 'Arrancá como worker: leé la copia del plan y la última bitácora, y esperá el pedido del orquestador.')
   // Desde command.run no se puede mandar un prompt (esperaría al turno que el hook retiene):
-  // va en un evento posterior y corre cuando la sesión queda libre
+  // va en un evento posterior y corre cuando la sesión queda libre. Tiene que ser lo último: si el hook
+  // sigue esperando algo después de esto, el prompt sale antes de que termine el comando y se pierde
   $.clock.after(0, () => void $.prompt.submit({ text: texto, asUser: true }))
   return {
     text: ETIQUETA[rol] + ' activo en ' + estado.proyecto + (equipo ? '' : ' — ⚠ falta .claude/equipo.md en ' + root),
@@ -390,6 +524,8 @@ export const register: Register = on => {
       { name: 'worker', description: 'Esta sesión es el worker: hace todo lo del repo, lee las copias de los Docs y nunca las edita', argumentHint: '<pedido del orquestador>' },
       { name: 'rol', description: 'Muestra el rol de esta sesión (normal, orquestador, worker o sin rol)', immediate: true },
       { name: 'sin-rol', description: 'Sesión con poderes: sin rol, sin bloqueos y sin el protocolo de flujo-work', immediate: true },
+      { name: 'pausa', description: 'Frena al orquestador y al worker de este repo: sin mensajes, ediciones ni comandos hasta /seguir', immediate: true },
+      { name: 'seguir', description: 'Levanta la /pausa y los hace seguir', argumentHint: '<mensaje opcional para los dos>', immediate: true },
     ]) {
       try {
         await $.command.register(cmd)
@@ -406,12 +542,22 @@ export const register: Register = on => {
     }
     const s = await cargar($)
     if (s.rol) await publicarFicha($, s.rol, s.root)
-    if (s.rol) $.ui.status(ETIQUETA[s.rol] + ' · ' + s.proyecto)
+    if (s.rol) mostrarEstado($, s, await enPausa($, await $.session.id()))
     else if (s.sinRol) $.ui.status(SIN_ROL)
     return started
   })
 
-  on('command.run', { command: ['orquestador', 'worker'] }, async ($, e) => activar($, e.command as Rol, e.args))
+  on('command.run', { command: ['orquestador', 'worker'] }, async ($, e) => activar($, e.command as Rol, e.args, esDani(e.origin)))
+
+  on('command.run', { command: ['pausa', 'seguir'] }, async ($, e) => {
+    const s = await cargar($)
+    if (!s.rol) return { text: 'Esta sesión no es orquestador ni worker: corré /' + e.command + ' en una de las dos.' }
+    if (e.command === 'seguir') {
+      if (!esDani(e.origin)) return { text: 'La pausa la levanta Dani.' }
+      if (e.args.trim()) await anotarDichos($, s, [e.args])
+    }
+    return pausar($, s, e.command === 'pausa', e.args.trim())
+  })
 
   on('command.run', { command: ['rol', 'sin-rol'] }, async ($, e) => {
     const s = await cargar($)
@@ -436,10 +582,33 @@ export const register: Register = on => {
   on('prompt.submit', async ($, e, next) => {
     const s = await cargar($)
     if (!s.rol || e.command) return next(e)
+    if (esDani(e.origin)) await anotarDichos($, s, [e.text])
+    mostrarEstado($, s, await enPausa($, await $.session.id()))
     const ahora = await tokensDeContexto($)
     if (!hayQueInyectar(s.inyectado, s.tokens, ahora)) return next(e)
     const r = await next({ ...e, context: [...(e.context ?? []), s.prompt] })
     if (!r.drop) await guardar($, { ...s, inyectado: true, tokens: ahora ?? 0 })
+    return r
+  })
+
+  // Va primero. En pausa no corre nada que escriba, mande o ejecute, tampoco desde un subagente;
+  // después, los límites de cada rol
+  on('tool.call', async ($, e, next) => {
+    const s = await cargar($)
+    if (!s.rol) return next(e)
+    if (!permitidaEnPausa(e.tool) && (await enPausa($, await $.session.id()))) {
+      mostrarEstado($, s, true)
+      return { deny: 'orquestador-worker: Dani puso /pausa. No busques otra forma: terminá el turno y esperá a que corra /seguir.' }
+    }
+    const motivo = bloqueo(s.rol, e as unknown as Llamada, s.root, await $.session.cwd(), s.copias)
+    return motivo ? { deny: motivo } : next(e)
+  })
+
+  // Las respuestas de Dani a las preguntas también son sus palabras
+  on('tool.call', { tool: 'AskUserQuestion' }, async ($, e, next) => {
+    const r = await next(e)
+    const s = await cargar($)
+    if (s.rol && !r.deny && !r.isError) await anotarDichos($, s, respuestasDe(r.result))
     return r
   })
 
@@ -455,12 +624,5 @@ export const register: Register = on => {
     const s = await cargar($)
     if (s.rol !== 'worker' || !(await buscarPar($, s)).ok) return next(e)
     return { deny: 'orquestador-worker: no entres en modo plan. Investigá sin editar y mandá el plan con ' + ENVIAR + ' (tipo plan): lo aprueba el orquestador.' }
-  })
-
-  on('tool.call', async ($, e, next) => {
-    const s = await cargar($)
-    if (!s.rol) return next(e)
-    const motivo = bloqueo(s.rol, e as unknown as Llamada, s.root, await $.session.cwd(), s.copias)
-    return motivo ? { deny: motivo } : next(e)
   })
 }

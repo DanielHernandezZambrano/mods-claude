@@ -3,11 +3,22 @@
 //
 // En ~/.claude/state/orquestador-worker/canal/:
 //   <sesión>.ficha.json    rol y repo de cada sesión con rol (para encontrar a la otra)
-//   <sesión>.permiso.json  estado del plan de un worker; lo lee flujo-work para habilitar la edición
+//   <sesión>.permiso.json  estado del plan de un worker; lo lee flujo-work para habilitar la edición. Suma
+//                          los archivos declarados y dónde estaba cada rama al mandar el plan
+//   <sesión>.pausa.json    si Dani pausó el par con /pausa
+
+import type { Decision } from './controles.ts'
 
 export type RolCanal = 'orquestador' | 'worker'
 export type Ficha = { sesion: string; rol: RolCanal; root: string; comun: string }
-export type Permiso = { estado: 'pendiente' | 'aprobado' | 'revocado'; plan: string; at: number }
+export type Permiso = {
+  estado: 'pendiente' | 'aprobado' | 'revocado'
+  plan: string
+  at: number
+  paso?: string
+  archivos?: string[]
+  ramas?: Record<string, string>
+}
 
 export const TIPOS: Record<RolCanal, readonly string[]> = {
   orquestador: ['pedido', 'correccion', 'respuesta'],
@@ -43,30 +54,38 @@ export function elegirPar(yo: Ficha, fichas: readonly Ficha[], vivas: ReadonlySe
   return { ok: false, motivo: 'hay ' + lista.length + ' sesiones con rol ' + rol + ' para este repo y no sé cuál es la tuya. Pedile a Dani que cierre la que sobra o corra /sin-rol en ella.' }
 }
 
-export type Mensaje = { tipo: string; paso: string; texto: string; palabras_de_dani?: string }
+export type Mensaje = { tipo: string; paso: string; texto: string; palabras_de_dani?: string; archivos?: string[] }
 
 /** Por qué no se puede mandar, o undefined. */
 export function mensajeInvalido(rol: RolCanal, m: Mensaje): string | undefined {
   if (!TIPOS[rol].includes(m.tipo)) return 'el ' + rol + ' manda ' + TIPOS[rol].join(', ') + '; «' + m.tipo + '» no.'
   if (!m.paso?.trim() || !m.texto?.trim()) return 'faltan paso o texto.'
   if (m.tipo === 'pedido' && !m.palabras_de_dani?.trim()) return 'un pedido lleva en palabras_de_dani lo que pidió Dani, textual, para que el worker lo compare con tu traducción.'
+  if (m.tipo === 'plan' && !(Array.isArray(m.archivos) && m.archivos.every(a => typeof a === 'string'))) {
+    return 'un plan lleva en archivos la lista de lo que vas a crear, cambiar o borrar ([] si no toca ninguno). Si no ves ese campo, volvé a cargar el esquema con ToolSearch.'
+  }
   return undefined
 }
 
 /** La primera línea es lo único que se ve en la otra terminal sin expandir. */
-export function armarMensaje(rol: RolCanal, m: Mensaje, planId?: string): string {
+export function armarMensaje(rol: RolCanal, m: Mensaje, planId?: string, control?: string): string {
   const partes = ['[' + rol + ' → ' + otroRol(rol) + '] ' + m.tipo.toUpperCase() + ' · ' + m.paso.trim()]
   if (m.tipo === 'pedido') partes.push('Lo que pidió Dani, textual:\n«' + m.palabras_de_dani!.trim() + '»')
+  if (control) partes.push(control)
   partes.push(m.texto.trim())
+  if (m.tipo === 'plan') partes.push('Archivos declarados: ' + (m.archivos!.join(', ') || 'ninguno'))
   if (planId) partes.push('plan_id: ' + planId + ' (la edición del worker sigue bloqueada hasta que lo apruebes con aprobar_plan)')
   return partes.join('\n\n')
 }
 
-export type Aprobacion = { plan_id: string; decisiones_de_dani: string; pendientes_de_dani: readonly string[] }
+export type Aprobacion = { plan_id: string; decisiones_de_dani: readonly Decision[]; pendientes_de_dani: readonly string[] }
 
 /** Por qué no se puede aprobar, o undefined. */
 export function aprobacionInvalida(a: Aprobacion, permiso: Permiso | null): string | undefined {
-  if (!Array.isArray(a.pendientes_de_dani) || !a.decisiones_de_dani?.trim()) return 'faltan decisiones_de_dani o pendientes_de_dani.'
+  if (!Array.isArray(a.pendientes_de_dani) || !Array.isArray(a.decisiones_de_dani)) {
+    return 'decisiones_de_dani y pendientes_de_dani son listas ([] si no hay). Si el esquema que tenés dice otra cosa, volvé a cargarlo con ToolSearch.'
+  }
+  if (a.decisiones_de_dani.some(d => !d?.decision?.trim() || !d?.cita?.trim())) return 'cada decisión lleva decision, cita y fuente.'
   if (a.pendientes_de_dani.length) return 'quedan decisiones de Dani sin tomar: ' + a.pendientes_de_dani.join(' | ') + '. Preguntáselas y aprobá cuando conteste.'
   if (!permiso || permiso.estado === 'revocado') return 'el worker no tiene un plan esperando aprobación.'
   if (permiso.plan !== a.plan_id) return 'ese plan no es el último que mandó el worker (el último es ' + permiso.plan + '). Revisá ese.'

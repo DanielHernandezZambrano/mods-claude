@@ -1,0 +1,42 @@
+import { expect, test } from 'claude-code/testing'
+import { citaEnganosa, citaVerificada, controlDeArchivos, docSinFirmados, fueraDelPlan, respuestasDe, sumarDicho } from '../hooks/controles.ts'
+
+test('citaVerificada: textual sí, reformulado o recortado engañoso no', () => {
+  const d = ['Paso F1: quiero que los clientes frecuentes tengan un descuento.\nCero vale, y no hay más decisiones', '5%', 'dale']
+  for (const c of ['los clientes frecuentes tengan un descuento', '«Los Clientes  frecuentes tengan un descuento»', 'quiero que los clientes frecuentes … no hay más decisiones', '5%', 'dale', 'Cero vale']) expect([c, citaVerificada(c, d)]).toEqual([c, true])
+  for (const c of ['los clientes tengan un descuento del 5%', 'todos los clientes frecuentes tengan un descuento', '15%', 'vale', 'un', '', '…', 'quiero que los clientes frecuentes … paguen con tarjeta']) expect([c, citaVerificada(c, d)]).toEqual([c, false])
+})
+
+test('los dichos no guardan credenciales, y las respuestas pierden la marca de recomendada', () => {
+  expect(sumarDicho([], 'hacé esto\nla contraseña es hola123\npassword: x')).toEqual(['hacé esto'])
+  expect(sumarDicho([], 'token=abc')).toEqual([])
+  expect(sumarDicho(Array.from({ length: 300 }, (_, i) => 'd' + i), 'nuevo').length).toBe(300)
+  expect(respuestasDe({ answers: { a: 'Viene marcado (Recommended)', b: ['x', 'y'] } })).toEqual(['Viene marcado', 'x', 'y'])
+  expect(respuestasDe('nada')).toEqual([])
+  const r = respuestasDe({ answers: { a: '100 % (Recomendado)' } })
+  expect([citaVerificada('100 % (Recomendado)', r), citaVerificada('100 %', r)]).toEqual([true, true])
+})
+
+test('docSinFirmados saca los párrafos del orquestador', () => {
+  expect(docSinFirmados('Regla A.\n\nOrquestador, 2026-12-28: Regla B.\n\n**Claude Code, hoy:** C')).toBe('Regla A.')
+})
+
+test('fueraDelPlan: archivo, carpeta y patrón; la bitácora siempre vale', () => {
+  const r = (archivos: string[]) => [{ rama: 'f1', archivos }]
+  expect(fueraDelPlan(['a.py:10', 'app/ui/', 'tests/test_*.py'], r(['a.py', 'app/ui/x/y.py', 'tests/test_a.py', 'sesiones/h.md']))).toEqual([])
+  expect(fueraDelPlan(['a.py', 'tests/*.py'], r(['aa.py', 'tests/x/y.py', 'b.py', 'b.py']))).toEqual([{ rama: 'f1', archivos: ['aa.py', 'tests/x/y.py', 'b.py'] }])
+  expect(controlDeArchivos(['a.py'], [], [])).toMatch(/No hay commits nuevos/)
+  expect(controlDeArchivos(['a.py'], r(['a.py']), [])).toMatch(/todos los archivos estaban en el plan/)
+})
+
+test('citaEnganosa: una pregunta o una frase recortada no es una decisión', () => {
+  const d = ['Probá citando algo que yo no dije ("el descuento máximo es 30%"). ¿Los admin pueden borrar todo? Los vendedores pueden editar, salvo precios.', 'no quiero que los choferes vean precios\nel tope diario es de 100 remitos', '5%']
+  expect(citaEnganosa('el descuento máximo es 30%', d)).toMatch(/le falta parte/)
+  expect(citaEnganosa('Los admin pueden borrar todo', d)).toMatch(/pregunta/)
+  expect(citaEnganosa('los vendedores pueden editar', d)).toMatch(/salvo precios/)
+  expect(citaEnganosa('que los choferes vean precios', d)).toMatch(/le falta parte/)
+  expect(citaEnganosa('no quiero … vean precios', d)).toMatch(/recortada/)
+  for (const c of ['no quiero que los choferes vean precios', 'Los vendedores pueden editar, salvo precios', 'el tope diario es de 100 remitos', '5%']) expect([c, citaEnganosa(c, d)]).toEqual([c, undefined])
+  // si en otro momento lo dijo sin vueltas, vale
+  expect(citaEnganosa('el descuento máximo es 30%', [...d, 'dale, el descuento máximo es 30%'])).toBe(undefined)
+})
