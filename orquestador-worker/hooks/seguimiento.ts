@@ -8,7 +8,7 @@ import type { RolCanal } from './canal.ts'
 export type Entrada = {
   at: number
   rol: RolCanal
-  // pedido, correccion, plan, informe…; aprobado; rechazo (lo frenó el mod)
+  // pedido, agregado, correccion, plan, informe…; aprobado; rechazo (lo frenó el mod)
   tipo: string
   paso: string
   resumen: string
@@ -83,7 +83,7 @@ export function trabado(ultima: Entrada | undefined, orq: Viva | undefined, wrk:
   if (!ultima || !orq) return undefined
   const hace = (v: Viva) => ahora - (v.statusUpdatedAt ?? ahora)
   if (wrk?.status === 'waiting' && hace(wrk) >= PERMISO_MS) return 'el worker está esperando algo tuyo en su terminal (un permiso o una pregunta)'
-  const pendiente = ultima.rol === 'orquestador' && ['pedido', 'correccion', 'respuesta', 'aprobado'].includes(ultima.tipo)
+  const pendiente = ultima.rol === 'orquestador' && ['pedido', 'agregado', 'correccion', 'respuesta', 'aprobado'].includes(ultima.tipo)
   if (pendiente && !wrk) return ahora - ultima.at >= PERMISO_MS ? 'el worker se cerró o perdió el rol con ' + ultima.paso + ' pendiente' : undefined
   if (orq.status !== 'idle') return undefined
   if (pendiente && wrk?.status === 'idle' && hace(wrk) >= QUIETO_MS) return 'el worker está quieto y no contestó: ' + ultima.tipo + ' ' + ultima.paso + ' (puede tener algo en segundo plano)'

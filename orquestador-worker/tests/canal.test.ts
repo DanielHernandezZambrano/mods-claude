@@ -65,6 +65,7 @@ test('enviar y aprobar_plan: el orquestador manda, aprueba y el permiso queda es
   const PLAN = { estado: 'pendiente', plan: 'F1-a', at: 5, paso: 'F1', archivos: ['a.py'], ramas: { main: 'aaaaaaa' } }
   const disco: Record<string, string> = { [CANAL + 'w.permiso.json']: JSON.stringify(PLAN) }
   let ses = 'o'
+  let llega = true
   const enviados: { to: unknown; text: string }[] = []
   on('ui.status', () => ({ value: undefined }) as never)
   on('ui.toast', () => ({ value: undefined }) as never)
@@ -98,7 +99,7 @@ test('enviar y aprobar_plan: el orquestador manda, aprueba y el permiso queda es
   })
   on('session.send', (_$, e) => {
     enviados.push({ to: e.to, text: e.text })
-    return { isDelivered: true }
+    return (llega ? { isDelivered: true } : { isDelivered: false, reason: 'cerrada' }) as never
   })
   on('tool.call', (_$, e) => ({ result: e.tool === 'AskUserQuestion' ? { answers: { '¿cuánto?': '5% (Recommended)' } } : 'ok' }) as never)
   await $.session.start({ cwd: ROOT, surface: 'terminal', isInteractive: true })
@@ -137,6 +138,49 @@ test('enviar y aprobar_plan: el orquestador manda, aprueba y el permiso queda es
   expect((await corregir('rollback')).result).toMatch(/Enviado/)
   await $.prompt.submit({ text: 'poné test_x', wait: false, origin: dani } as never)
   expect((await corregir('nombres de tests')).result).toMatch(/«nombres de tests» 1 de 3/)
+  // un archivo autorizado al aprobar entra en la lista del plan
+  const permiso = () => JSON.parse(disco[CANAL + 'w.permiso.json']!)
+  const aprobar = (plan_id: string, mas: object = {}) => llamar(APROBAR, { plan_id, decisiones_de_dani: [], pendientes_de_dani: [], decidido_sin_preguntar: [], ...mas })
+  disco[CANAL + 'w.permiso.json'] = JSON.stringify(PLAN)
+  expect((await aprobar('F1-a', { archivos_extra: 'Makefile' })).deny).toMatch(/lista de rutas/)
+  expect((await aprobar('F1-a', { archivos_extra: ['Makefile', 'a.py'] })).result).toMatch(/aprobado/)
+  expect(permiso()).toEqual({ ...PLAN, estado: 'aprobado', at: 1_000, archivos: ['a.py', 'Makefile'] })
+  expect(enviados.at(-1)!.text).toMatch(/Archivos sumados al plan: Makefile/)
+  // un agregado no frena lo aprobado; el de otro paso, o sin cita, no pasa
+  const agregar = (paso: string, palabras_de_dani = 'quiero un descuento para clientes frecuentes') => llamar(ENVIAR, { tipo: 'agregado', paso, texto: 'x', palabras_de_dani })
+  expect((await agregar('F9')).deny).toMatch(/Mandalo como pedido/)
+  expect((await agregar('F1', 'agregá un reporte semanal')).deny).toMatch(/no es lo que escribió Dani/)
+  llega = false
+  expect((await agregar('F1')).deny).toMatch(/no llegó/)
+  expect(permiso().agregado).toBe(undefined)
+  llega = true
+  expect((await agregar('F1')).result).toMatch(/Enviado al worker/)
+  expect(enviados.at(-1)!.text).toMatch(/AGREGADO · F1[\s\S]*sigue habilitado/)
+  expect(permiso()).toMatchObject({ estado: 'aprobado', plan: 'F1-a', agregado: { plan: '' } })
+  // el worker manda el plan de lo nuevo y sigue habilitado; al aprobarlo se suman los archivos
+  const orquestador = ses
+  ses = 'w'
+  await $.command.run({ command: 'worker', args: '', origin: dani } as never)
+  await llamar(ENVIAR, { tipo: 'plan', paso: 'F1', texto: 'lo nuevo', archivos: ['b.py'] })
+  expect(enviados.at(-1)!.text).toMatch(/PLAN DEL AGREGADO · F1[\s\S]*sigue habilitado/)
+  const nuevo = permiso().agregado.plan
+  expect(permiso()).toMatchObject({ estado: 'aprobado', plan: 'F1-a', archivos: ['a.py', 'Makefile'], ramas: PLAN.ramas })
+  ses = orquestador
+  expect((await agregar('F1')).deny).toMatch(/ya mandó el plan de otro agregado/)
+  // si la aprobación no llega, todo queda como estaba
+  const previo = permiso()
+  llega = false
+  expect((await aprobar(nuevo)).deny).toMatch(/quedó sin efecto/)
+  expect(permiso()).toEqual(previo)
+  llega = true
+  expect((await aprobar(nuevo)).result).toMatch(/aprobado/)
+  expect(enviados.at(-1)!.text).toMatch(/AGREGADO APROBADO/)
+  expect(permiso()).toEqual({ ...PLAN, estado: 'aprobado', plan: nuevo, at: 1_000, archivos: ['a.py', 'Makefile', 'b.py'] })
+  // sin agregado, un plan nuevo del mismo paso vuelve a cerrar la edición, como siempre
+  ses = 'w'
+  await llamar(ENVIAR, { tipo: 'plan', paso: 'F1', texto: 'otro', archivos: ['c.py'] })
+  expect(permiso()).toMatchObject({ estado: 'pendiente', archivos: ['c.py'] })
+  ses = orquestador
   const canal = (await $.command.run({ command: 'canal', args: '', origin: dani } as never)).text!
   expect(canal).toMatch(/✗ orquestador · rechazo F1: quiso aprobar/)
   expect(canal).toMatch(/✓ orquestador · aprobado F1: plan F1-a\n\s+vos: d \(«5%»\)\n\s+⚠ sin preguntarte: nombre del parámetro/)

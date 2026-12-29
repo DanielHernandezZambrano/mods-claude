@@ -4,7 +4,8 @@
 // En ~/.claude/state/orquestador-worker/canal/:
 //   <sesión>.ficha.json    rol y repo de cada sesión con rol (para encontrar a la otra)
 //   <sesión>.permiso.json  estado del plan de un worker; lo lee flujo-work para habilitar la edición. Suma
-//                          los archivos declarados y dónde estaba cada rama al mandar el plan
+//                          los archivos declarados, dónde estaba cada rama al mandar el plan y, si se sumó
+//                          algo con el plan ya aprobado, el agregado
 //   <sesión>.pausa.json    si Dani pausó el par con /pausa
 
 import type { Decision } from './controles.ts'
@@ -18,10 +19,12 @@ export type Permiso = {
   paso?: string
   archivos?: string[]
   ramas?: Record<string, string>
+  /** Algo que se sumó con el plan ya aprobado. `plan` vacío: el worker todavía no mandó el suyo */
+  agregado?: { plan: string; archivos: string[] }
 }
 
 export const TIPOS: Record<RolCanal, readonly string[]> = {
-  orquestador: ['pedido', 'correccion', 'respuesta'],
+  orquestador: ['pedido', 'agregado', 'correccion', 'respuesta'],
   worker: ['plan', 'informe', 'pregunta'],
 }
 
@@ -60,7 +63,7 @@ export type Mensaje = { tipo: string; paso: string; texto: string; palabras_de_d
 export function mensajeInvalido(rol: RolCanal, m: Mensaje): string | undefined {
   if (!TIPOS[rol].includes(m.tipo)) return 'el ' + rol + ' manda ' + TIPOS[rol].join(', ') + '; «' + m.tipo + '» no.'
   if (!m.paso?.trim() || !m.texto?.trim()) return 'faltan paso o texto.'
-  if (m.tipo === 'pedido' && !m.palabras_de_dani?.trim()) return 'un pedido lleva en palabras_de_dani lo que pidió Dani, textual, para que el worker lo compare con tu traducción.'
+  if ((m.tipo === 'pedido' || m.tipo === 'agregado') && !m.palabras_de_dani?.trim()) return 'un ' + m.tipo + ' lleva en palabras_de_dani lo que pidió Dani, textual, para que el worker lo compare con tu traducción.'
   if (m.tipo === 'correccion' && !(Array.isArray(m.puntos) && m.puntos.some(p => typeof p === 'string' && p.trim()))) {
     return 'una correccion lleva en puntos el nombre corto de cada cosa que corregís; si repetís un punto, con el mismo nombre. Si no ves ese campo, volvé a cargar el esquema con ToolSearch.'
   }
@@ -71,17 +74,32 @@ export function mensajeInvalido(rol: RolCanal, m: Mensaje): string | undefined {
 }
 
 /** La primera línea es lo único que se ve en la otra terminal sin expandir. */
-export function armarMensaje(rol: RolCanal, m: Mensaje, planId?: string, control?: string): string {
-  const partes = ['[' + rol + ' → ' + otroRol(rol) + '] ' + m.tipo.toUpperCase() + ' · ' + m.paso.trim()]
-  if (m.tipo === 'pedido') partes.push('Lo que pidió Dani, textual:\n«' + m.palabras_de_dani!.trim() + '»')
+export function armarMensaje(rol: RolCanal, m: Mensaje, planId?: string, control?: string, esAgregado = false): string {
+  const partes = ['[' + rol + ' → ' + otroRol(rol) + '] ' + m.tipo.toUpperCase() + (esAgregado ? ' DEL AGREGADO' : '') + ' · ' + m.paso.trim()]
+  if (m.tipo === 'pedido' || m.tipo === 'agregado') partes.push('Lo que pidió Dani, textual:\n«' + m.palabras_de_dani!.trim() + '»')
   if (control) partes.push(control)
   partes.push(m.texto.trim())
   if (m.tipo === 'plan') partes.push('Archivos declarados: ' + (m.archivos!.join(', ') || 'ninguno'))
-  if (planId) partes.push('plan_id: ' + planId + ' (la edición del worker sigue bloqueada hasta que lo apruebes con aprobar_plan)')
+  if (m.tipo === 'agregado') partes.push('Lo que ya tenés aprobado de este paso sigue habilitado: seguí con eso. Para este agregado mandá un plan aparte, con los archivos que suma, y no lo empieces hasta que lo apruebe.')
+  if (planId) partes.push('plan_id: ' + planId + (esAgregado
+    ? ' (lo ya aprobado del paso sigue habilitado; el agregado espera a que lo apruebes con aprobar_plan)'
+    : ' (la edición del worker sigue bloqueada hasta que lo apruebes con aprobar_plan)'))
   return partes.join('\n\n')
 }
 
-export type Aprobacion = { plan_id: string; decisiones_de_dani: readonly Decision[]; pendientes_de_dani: readonly string[]; decidido_sin_preguntar: readonly string[] }
+/** Por qué no se puede sumar un agregado, o undefined. */
+export function agregadoInvalido(paso: string, permiso: Permiso | null): string | undefined {
+  if (permiso?.estado !== 'aprobado' || permiso.paso !== paso.trim()) return 'un agregado se suma a un paso con el plan aprobado, y el worker no tiene uno aprobado de ' + paso.trim() + '. Mandalo como pedido.'
+  if (permiso.agregado?.plan) return 'el worker ya mandó el plan de otro agregado (' + permiso.agregado.plan + '): aprobalo o corregilo antes de sumar el siguiente.'
+  return undefined
+}
+
+/** El permiso con más archivos declarados, sin repetir. */
+export function sumarArchivos(permiso: Partial<Permiso>, nuevos: readonly string[]): string[] {
+  return [...new Set([...(permiso.archivos ?? []), ...nuevos.map(a => a.trim()).filter(Boolean)])]
+}
+
+export type Aprobacion = { archivos_extra?: readonly string[]; plan_id: string; decisiones_de_dani: readonly Decision[]; pendientes_de_dani: readonly string[]; decidido_sin_preguntar: readonly string[] }
 
 /** Por qué no se puede aprobar, o undefined. */
 export function aprobacionInvalida(a: Aprobacion, permiso: Permiso | null): string | undefined {
@@ -91,8 +109,11 @@ export function aprobacionInvalida(a: Aprobacion, permiso: Permiso | null): stri
   if (!Array.isArray(a.decidido_sin_preguntar)) return 'falta decidido_sin_preguntar: lo que resolviste vos sin consultarle a Dani ([] si nada). Lo ve en /canal. Si no ves ese campo, volvé a cargar el esquema con ToolSearch.'
   if (a.decisiones_de_dani.some(d => !d?.decision?.trim() || !d?.cita?.trim())) return 'cada decisión lleva decision, cita y fuente.'
   if (a.pendientes_de_dani.length) return 'quedan decisiones de Dani sin tomar: ' + a.pendientes_de_dani.join(' | ') + '. Preguntáselas y aprobá cuando conteste.'
+  if (a.archivos_extra !== undefined && !(Array.isArray(a.archivos_extra) && a.archivos_extra.every(x => typeof x === 'string'))) return 'archivos_extra es una lista de rutas.'
   if (!permiso || permiso.estado === 'revocado') return 'el worker no tiene un plan esperando aprobación.'
-  if (permiso.plan !== a.plan_id) return 'ese plan no es el último que mandó el worker (el último es ' + permiso.plan + '). Revisá ese.'
+  if (permiso.agregado?.plan === a.plan_id && a.plan_id) return undefined
+  const ultimo = permiso.agregado?.plan || permiso.plan
+  if (permiso.plan !== a.plan_id) return 'ese plan no es el último que mandó el worker (el último es ' + ultimo + '). Revisá ese.'
   if (permiso.estado === 'aprobado') return 'ese plan ya estaba aprobado.'
   return undefined
 }

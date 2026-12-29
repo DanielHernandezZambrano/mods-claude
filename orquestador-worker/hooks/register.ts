@@ -1,5 +1,5 @@
 import type { EngineInterface, Register } from 'claude-code'
-import { TIPOS, aprobacionInvalida, armarMensaje, elegirPar, mensajeInvalido, otroRol, parseLineas, tocaServidor } from './canal.ts'
+import { TIPOS, agregadoInvalido, aprobacionInvalida, armarMensaje, elegirPar, mensajeInvalido, otroRol, parseLineas, sumarArchivos, tocaServidor } from './canal.ts'
 import { destinosBash, normalizarRuta } from './bash.ts'
 import type { Aprobacion, Ficha, Mensaje, Par, Permiso } from './canal.ts'
 import { citaVerificada, citasFalsas, controlDeArchivos, parseRamas, permitidaEnPausa, respuestasDe, sumarDicho, ultimosDichos } from './controles.ts'
@@ -403,10 +403,11 @@ async function enviar($: EngineInterface, s: Estado, m: Mensaje): Promise<{ deny
   const rol = s.rol!
   const invalido = mensajeInvalido(rol, m)
   if (invalido) return { deny: 'orquestador-worker: ' + invalido }
-  if (m.tipo === 'pedido') {
+  const conCita = m.tipo === 'pedido' || m.tipo === 'agregado'
+  if (conCita) {
     const dichos = await leerDichos($, s.root)
     if (!citaVerificada(m.palabras_de_dani!, dichos)) {
-      await anotar($, s, { tipo: 'rechazo', paso: m.paso.trim(), resumen: 'el pedido no citaba lo que escribiste: «' + resumir(m.palabras_de_dani!) + '»' })
+      await anotar($, s, { tipo: 'rechazo', paso: m.paso.trim(), resumen: 'el ' + m.tipo + ' no citaba lo que escribiste: «' + resumir(m.palabras_de_dani!) + '»' })
       return { deny: 'orquestador-worker: eso no es lo que escribió Dani. palabras_de_dani va copiado textual, sin agregados tuyos.\n' + ultimosDichos(dichos) }
     }
   }
@@ -423,27 +424,44 @@ async function enviar($: EngineInterface, s: Estado, m: Mensaje): Promise<{ deny
     cuenta = ' Correcciones: ' + verPuntos(c.puntos) + '.'
   }
   let planId: string | undefined
+  let esAgregado = false
+  let deshacer: (() => Promise<void>) | undefined
   const yo = await $.session.id()
   if (m.tipo === 'plan') {
     // Un plan nuevo vuelve a cerrar la edición hasta que lo aprueben
     planId = m.paso.trim().replace(/\s+/g, '-') + '-' + (await $.clock.now()).toString(36)
     // Si ya venía trabajando en este paso, se sigue comparando desde el principio del paso
     const previo = await leerPermiso($, yo)
+    // El plan de un agregado no cierra lo que ya estaba aprobado
+    esAgregado = previo?.estado === 'aprobado' && previo.paso === m.paso.trim() && previo.agregado !== undefined
     const ramas = (previo?.estado !== 'revocado' && previo?.paso === m.paso.trim() && previo.ramas) || (await ramasDe($, s.root))
-    await escribirPermiso($, yo, 'pendiente', planId, { paso: m.paso.trim(), archivos: m.archivos!, ramas })
+    if (esAgregado) await escribirPermiso($, yo, 'aprobado', previo!.plan, { ...previo, agregado: { plan: planId, archivos: m.archivos! } })
+    else await escribirPermiso($, yo, 'pendiente', planId, { paso: m.paso.trim(), archivos: m.archivos!, ramas })
   }
   // Un pedido nuevo necesita su propio plan: lo aprobado antes no vale
   if (m.tipo === 'pedido') {
     await escribirPermiso($, par.sesion, 'revocado', '')
     await guardarPuntos($, s.root, [])
   }
+  // Un agregado se suma a lo aprobado: el worker sigue trabajando mientras planea lo nuevo
+  if (m.tipo === 'agregado') {
+    const permiso = await leerPermiso($, par.sesion)
+    const invalida = agregadoInvalido(m.paso, permiso)
+    if (invalida) return { deny: 'orquestador-worker: ' + invalida }
+    await escribirPermiso($, par.sesion, 'aprobado', permiso!.plan, { ...permiso, agregado: { plan: '', archivos: [] } })
+    const { estado, plan, at: _at, ...resto } = permiso!
+    deshacer = () => escribirPermiso($, par.sesion, estado, plan, resto)
+  }
   const revision = m.tipo === 'informe' ? await control($, s, await leerPermiso($, yo)) : undefined
-  const fallo = await mandar($, par.sesion, armarMensaje(rol, m, planId, revision))
-  if (fallo) return { deny: 'orquestador-worker: el mensaje no llegó: ' + fallo }
+  const fallo = await mandar($, par.sesion, armarMensaje(rol, m, planId, revision, esAgregado))
+  if (fallo) {
+    await deshacer?.()
+    return { deny: 'orquestador-worker: el mensaje no llegó: ' + fallo }
+  }
   await anotar($, s, {
     tipo: m.tipo,
     paso: m.paso.trim(),
-    resumen: (revision?.includes('⚠') ? '⚠ con archivos fuera del plan · ' : '') + (m.tipo === 'pedido' ? '«' + resumir(m.palabras_de_dani!) + '»' : m.tipo === 'correccion' ? resumir(m.puntos!.join(', ')) : resumir(m.texto)),
+    resumen: (revision?.includes('⚠') ? '⚠ con archivos fuera del plan · ' : '') + (conCita ? '«' + resumir(m.palabras_de_dani!) + '»' : m.tipo === 'correccion' ? resumir(m.puntos!.join(', ')) : resumir(m.texto)),
   })
   return { result: 'Enviado al ' + otroRol(rol) + '.' + cuenta + ' Terminá tu turno: la respuesta te llega sola, no consultes ni esperes en un bucle.' }
 }
@@ -465,18 +483,24 @@ async function aprobar($: EngineInterface, s: Estado, a: Aprobacion & { nota?: s
         falsas.map(f => '- ' + f.decision.decision + ', «' + f.decision.cita + '»: ' + f.motivo).join('\n') + '\nSi Dani lo decidió, copiá la frase completa. Si no, preguntáselo: no lo decidas vos.\n' + ultimosDichos(dichos),
     }
   }
-  const { estado: _e, plan: _p, at: _a, ...resto } = permiso!
-  await escribirPermiso($, par.sesion, 'aprobado', a.plan_id, resto)
+  const { estado: antes, plan: planAntes, at: _a, ...resto } = permiso!
+  const { agregado, ...base } = resto
+  const esAgregado = agregado?.plan === a.plan_id
+  const extra = [...(esAgregado ? agregado!.archivos : []), ...(a.archivos_extra ?? [])]
+  await escribirPermiso($, par.sesion, 'aprobado', a.plan_id, extra.length ? { ...base, archivos: sumarArchivos(base, extra) } : base)
   const fallo = await mandar($, par.sesion, [
-    '[orquestador → worker] PLAN APROBADO · ' + a.plan_id,
-    'La edición quedó habilitada. Hacé el plan completo, fase por fase, y mandá el informe al terminar.',
+    '[orquestador → worker] ' + (esAgregado ? 'AGREGADO' : 'PLAN') + ' APROBADO · ' + a.plan_id,
+    esAgregado
+      ? 'Se suma a lo que ya tenías aprobado de este paso. Hacé las dos cosas, fase por fase, y mandá el informe al terminar.'
+      : 'La edición quedó habilitada. Hacé el plan completo, fase por fase, y mandá el informe al terminar.',
+    ...(a.archivos_extra?.length ? ['Archivos sumados al plan: ' + a.archivos_extra.join(', ')] : []),
     a.decisiones_de_dani.length
       ? 'Decisiones de Dani que aplican:\n' + a.decisiones_de_dani.map(d => '- ' + d.decision.trim() + ' («' + d.cita.trim() + '»' + (d.fuente === 'doc' ? ', del Doc' : '') + ')').join('\n')
       : 'Este plan no tiene decisiones de Dani. Si te aparece una, preguntá.',
     ...(a.nota?.trim() ? [a.nota.trim()] : []),
   ].join('\n\n'))
   if (fallo) {
-    await escribirPermiso($, par.sesion, 'pendiente', a.plan_id, resto)
+    await escribirPermiso($, par.sesion, antes, planAntes, resto)
     return { deny: 'orquestador-worker: la aprobación no llegó y quedó sin efecto: ' + fallo }
   }
   await anotar($, s, {
@@ -494,7 +518,7 @@ const HERRAMIENTAS = [
   {
     name: 'enviar',
     title: 'Mensaje al otro rol',
-    description: 'Manda un mensaje a la otra sesión del par orquestador/worker de este repo (la encuentra sola). El orquestador manda pedido, correccion o respuesta; el worker manda plan, informe o pregunta. Mandar un plan deja la edición del worker bloqueada hasta que el orquestador lo apruebe; un pedido nuevo también la bloquea.',
+    description: 'Manda un mensaje a la otra sesión del par orquestador/worker de este repo (la encuentra sola). El orquestador manda pedido, agregado, correccion o respuesta; el worker manda plan, informe o pregunta. Mandar un plan deja la edición del worker bloqueada hasta que el orquestador lo apruebe; un pedido nuevo también la bloquea. Un agregado no: suma algo a un paso con el plan aprobado sin frenar lo que ya estaba habilitado.',
     searchHint: 'orquestador worker enviar mensaje plan informe pedido pregunta',
     inputSchema: {
       type: 'object',
@@ -502,7 +526,7 @@ const HERRAMIENTAS = [
         tipo: { type: 'string', enum: [...TIPOS.orquestador, ...TIPOS.worker] },
         paso: { type: 'string', description: 'ID del paso, como F3.1a' },
         texto: { type: 'string', description: 'El mensaje completo. La otra sesión no ve tu conversación' },
-        palabras_de_dani: { type: 'string', description: 'Obligatorio en un pedido: lo que pidió Dani, copiado textual, sin traducir, resumir ni agregar nada. El mod lo compara con lo que escribió; para saltear una parte, «…»' },
+        palabras_de_dani: { type: 'string', description: 'Obligatorio en un pedido o un agregado: lo que pidió Dani, copiado textual, sin traducir, resumir ni agregar nada. El mod lo compara con lo que escribió; para saltear una parte, «…»' },
         archivos: { type: 'array', items: { type: 'string' }, description: 'Obligatorio en un plan: rutas desde la raíz del repo que se van a crear, cambiar o borrar. Vale una carpeta terminada en / o un patrón con *, pero solo lo que de verdad vas a tocar. Al mandar el informe, el mod marca lo que quedó afuera' },
         puntos: { type: 'array', items: { type: 'string' }, description: 'Obligatorio en una correccion: nombre corto de cada cosa que corregís. Si es la misma que ya pediste, exactamente el mismo nombre: el mod cuenta hasta 3 por punto' },
       },
@@ -533,6 +557,7 @@ const HERRAMIENTAS = [
         },
         pendientes_de_dani: { type: 'array', items: { type: 'string' }, description: 'Decisiones de Dani que faltan. Si hay alguna, el plan no se aprueba' },
         decidido_sin_preguntar: { type: 'array', items: { type: 'string' }, description: 'Lo que el plan resuelve y Dani no decidió: criterios técnicos, valores por defecto, casos que interpretaste. Una línea por cosa, en palabras simples. Lo lee en /canal. Ante la duda de si es técnico o de negocio, no va acá: preguntale' },
+        archivos_extra: { type: 'array', items: { type: 'string' }, description: 'Archivos que autorizás y el plan no declaró: se suman a su lista, así el control no los marca como fuera del plan. Nombralos acá, no solo en la nota' },
         nota: { type: 'string', description: 'Aclaraciones técnicas para el worker' },
       },
       required: ['plan_id', 'decisiones_de_dani', 'pendientes_de_dani', 'decidido_sin_preguntar'],
