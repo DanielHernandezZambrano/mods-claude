@@ -3,6 +3,8 @@ import { TIPOS, aprobacionInvalida, armarMensaje, elegirPar, mensajeInvalido, ot
 import type { Aprobacion, Ficha, Mensaje, Par, Permiso } from './canal.ts'
 import { citaVerificada, citasFalsas, controlDeArchivos, parseRamas, permitidaEnPausa, respuestasDe, sumarDicho, ultimosDichos } from './controles.ts'
 import type { Rama } from './controles.ts'
+import { resumir, soltarFrenados, sumarCorreccion, sumarEntrada, trabado, verPuntos, verRegistro } from './seguimiento.ts'
+import type { Entrada, Punto, Viva } from './seguimiento.ts'
 
 // Dos sesiones sobre el mismo repo (el método de Dani):
 //   /orquestador: lee, revisa, mantiene los Google Docs del plan y baja sus copias; no toca código ni git
@@ -249,12 +251,16 @@ async function publicarFicha($: EngineInterface, rol: Rol, root: string) {
   }
 }
 
+/** El registro propio de Claude de las sesiones abiertas (lo que imprime `claude agents --json`). */
+async function sesionesVivas($: EngineInterface): Promise<Viva[]> {
+  return parseLineas<Viva>(await sh($, ['bash', '-c', 'for f in "$HOME"/.claude/sessions/*.json; do kill -0 "$(basename "$f" .json)" 2>/dev/null && { cat "$f"; echo; }; done; true']))
+}
+
 /** La otra sesión del par, según las fichas y las sesiones de Claude que siguen vivas. */
-async function buscarPar($: EngineInterface, s: Estado): Promise<Par> {
+async function buscarPar($: EngineInterface, s: Estado, vivas?: readonly Viva[]): Promise<Par> {
   const yo = await miFicha($, s.rol!, s.root)
-  const vivas = await sh($, ['bash', '-c', 'for f in "$HOME"/.claude/sessions/*.json; do kill -0 "$(basename "$f" .json)" 2>/dev/null && { cat "$f"; echo; }; done; true'])
   const fichas = await sh($, ['bash', '-c', 'cat "$1"/*.ficha.json 2>/dev/null; true', 'canal', await dirCanal($)])
-  return elegirPar(yo, parseLineas<Ficha>(fichas), new Set(parseLineas<{ sessionId: string }>(vivas).map(v => v.sessionId)))
+  return elegirPar(yo, parseLineas<Ficha>(fichas), new Set((vivas ?? (await sesionesVivas($))).map(v => v.sessionId)))
 }
 
 async function leerPermiso($: EngineInterface, sesion: string): Promise<Permiso | null> {
@@ -286,6 +292,54 @@ async function anotarDichos($: EngineInterface, s: { rol: Rol | null; root: stri
   let dichos = ((await $.store.get(k)) as string[] | undefined) ?? []
   for (const t of textos) dichos = sumarDicho(dichos, t)
   await $.store.set(k, dichos)
+  // Habló Dani en la terminal del orquestador: los puntos frenados por el tope se destraban
+  if (s.rol === 'orquestador' && textos.length) await guardarPuntos($, s.root, soltarFrenados(await leerPuntos($, s.root)))
+}
+
+// --- seguimiento ---------------------------------------------------------
+
+const clavePuntos = (root: string) => 'puntos:' + root
+const claveRegistro = (root: string, rol: Rol) => 'registro:' + rol + ':' + root
+
+async function leerPuntos($: EngineInterface, root: string): Promise<Punto[]> {
+  return ((await $.store.get(clavePuntos(root))) as Punto[] | undefined) ?? []
+}
+
+async function guardarPuntos($: EngineInterface, root: string, puntos: Punto[]) {
+  await $.store.set(clavePuntos(root), puntos)
+}
+
+async function leerRegistro($: EngineInterface, root: string): Promise<Entrada[]> {
+  const listas = await Promise.all((['worker', 'orquestador'] as const).map(async rol => ((await $.store.get(claveRegistro(root, rol))) as Entrada[] | undefined) ?? []))
+  return listas.flat().sort((a, b) => a.at - b.at)
+}
+
+async function anotar($: EngineInterface, s: Estado, e: Omit<Entrada, 'at' | 'rol'>) {
+  const k = claveRegistro(s.root, s.rol!)
+  await $.store.set(k, sumarEntrada(((await $.store.get(k)) as Entrada[] | undefined) ?? [], { ...e, at: await $.clock.now(), rol: s.rol! }))
+}
+
+// Lo último avisado, para no repetir el mismo aviso cada minuto
+let avisado = ''
+
+/** Corre cada minuto en el orquestador: si los dos quedaron quietos con algo pendiente, le avisa a Dani. */
+async function vigilar($: EngineInterface) {
+  const s = await cargar($)
+  if (s.rol !== 'orquestador') return
+  const yo = await $.session.id()
+  if (await enPausa($, yo)) return
+  const vivas = await sesionesVivas($)
+  const par = await buscarPar($, s, vivas)
+  const ultima = (await leerRegistro($, s.root)).pop()
+  const de = (id: string) => vivas.find(v => v.sessionId === id)
+  const motivo = trabado(ultima, de(yo), par.ok ? de(par.sesion) : undefined, await $.clock.now())
+  const clave = motivo ? ultima!.at + motivo : ''
+  if (clave === avisado) return
+  avisado = clave
+  if (!motivo) return mostrarEstado($, s, false)
+  $.ui.status('⚠ ' + motivo + ' · ' + ETIQUETA.orquestador + ' · ' + s.proyecto)
+  $.ui.toast('⚠ ' + s.proyecto + ': ' + motivo, { timeoutMs: 15000 })
+  await sh($, ['notify-send', '-a', 'Claude', s.proyecto + ': se trabaron', motivo])
 }
 
 // --- control de archivos -------------------------------------------------
@@ -370,11 +424,22 @@ async function enviar($: EngineInterface, s: Estado, m: Mensaje): Promise<{ deny
   if (m.tipo === 'pedido') {
     const dichos = await leerDichos($, s.root)
     if (!citaVerificada(m.palabras_de_dani!, dichos)) {
+      await anotar($, s, { tipo: 'rechazo', paso: m.paso.trim(), resumen: 'el pedido no citaba lo que escribiste: «' + resumir(m.palabras_de_dani!) + '»' })
       return { deny: 'orquestador-worker: eso no es lo que escribió Dani. palabras_de_dani va copiado textual, sin agregados tuyos.\n' + ultimosDichos(dichos) }
     }
   }
   const par = await buscarPar($, s)
   if (!par.ok) return { deny: 'orquestador-worker: ' + par.motivo }
+  let cuenta = ''
+  if (m.tipo === 'correccion') {
+    const c = sumarCorreccion(await leerPuntos($, s.root), m.puntos!)
+    await guardarPuntos($, s.root, c.puntos)
+    if (!c.ok) {
+      await anotar($, s, { tipo: 'rechazo', paso: m.paso.trim(), resumen: 'tope de correcciones en ' + c.agotados.map(a => '«' + a + '»').join(', ') })
+      return { deny: 'orquestador-worker: ya van 3 correcciones por ' + c.agotados.map(a => '«' + a + '»').join(', ') + '. Frená: contale a Dani qué pasa y qué opciones hay. No le cambies el nombre al punto; se destraba cuando Dani conteste. Los otros puntos los podés mandar aparte.' }
+    }
+    cuenta = ' Correcciones: ' + verPuntos(c.puntos) + '.'
+  }
   let planId: string | undefined
   const yo = await $.session.id()
   if (m.tipo === 'plan') {
@@ -386,10 +451,19 @@ async function enviar($: EngineInterface, s: Estado, m: Mensaje): Promise<{ deny
     await escribirPermiso($, yo, 'pendiente', planId, { paso: m.paso.trim(), archivos: m.archivos!, ramas })
   }
   // Un pedido nuevo necesita su propio plan: lo aprobado antes no vale
-  if (m.tipo === 'pedido') await escribirPermiso($, par.sesion, 'revocado', '')
-  const fallo = await mandar($, par.sesion, armarMensaje(rol, m, planId, m.tipo === 'informe' ? await control($, s, await leerPermiso($, yo)) : undefined))
+  if (m.tipo === 'pedido') {
+    await escribirPermiso($, par.sesion, 'revocado', '')
+    await guardarPuntos($, s.root, [])
+  }
+  const revision = m.tipo === 'informe' ? await control($, s, await leerPermiso($, yo)) : undefined
+  const fallo = await mandar($, par.sesion, armarMensaje(rol, m, planId, revision))
   if (fallo) return { deny: 'orquestador-worker: el mensaje no llegó: ' + fallo }
-  return { result: 'Enviado al ' + otroRol(rol) + '. Terminá tu turno: la respuesta te llega sola, no consultes ni esperes en un bucle.' }
+  await anotar($, s, {
+    tipo: m.tipo,
+    paso: m.paso.trim(),
+    resumen: (revision?.includes('⚠') ? '⚠ con archivos fuera del plan · ' : '') + (m.tipo === 'pedido' ? '«' + resumir(m.palabras_de_dani!) + '»' : m.tipo === 'correccion' ? resumir(m.puntos!.join(', ')) : resumir(m.texto)),
+  })
+  return { result: 'Enviado al ' + otroRol(rol) + '.' + cuenta + ' Terminá tu turno: la respuesta te llega sola, no consultes ni esperes en un bucle.' }
 }
 
 async function aprobar($: EngineInterface, s: Estado, a: Aprobacion & { nota?: string }): Promise<{ deny: string } | { result: string }> {
@@ -403,6 +477,7 @@ async function aprobar($: EngineInterface, s: Estado, a: Aprobacion & { nota?: s
   const doc = await sh($, ['bash', '-c', 'cat "$1"/*.md 2>/dev/null; true', 'docs', s.root + '/' + s.copias])
   const falsas = citasFalsas(a.decisiones_de_dani, dichos, doc)
   if (falsas.length) {
+    await anotar($, s, { tipo: 'rechazo', paso: permiso!.paso ?? a.plan_id, resumen: 'quiso aprobar con una cita que no sirve: ' + resumir(falsas.map(f => f.decision.decision).join(', ')) })
     return {
       deny: 'orquestador-worker: no se aprueba. Citas que no sirven:\n' +
         falsas.map(f => '- ' + f.decision.decision + ', «' + f.decision.cita + '»: ' + f.motivo).join('\n') + '\nSi Dani lo decidió, copiá la frase completa. Si no, preguntáselo: no lo decidas vos.\n' + ultimosDichos(dichos),
@@ -422,6 +497,13 @@ async function aprobar($: EngineInterface, s: Estado, a: Aprobacion & { nota?: s
     await escribirPermiso($, par.sesion, 'pendiente', a.plan_id, resto)
     return { deny: 'orquestador-worker: la aprobación no llegó y quedó sin efecto: ' + fallo }
   }
+  await anotar($, s, {
+    tipo: 'aprobado',
+    paso: permiso!.paso ?? a.plan_id,
+    resumen: a.decisiones_de_dani.length ? 'plan ' + a.plan_id : 'plan ' + a.plan_id + ', sin decisiones tuyas según el orquestador',
+    deDani: a.decisiones_de_dani.map(d => resumir(d.decision) + ' («' + resumir(d.cita, 60) + '»' + (d.fuente === 'doc' ? ', del Doc' : '') + ')'),
+    sinPreguntar: a.decidido_sin_preguntar.map(d => resumir(d, 140)),
+  })
   $.ui.toast('✓ Plan aprobado: ' + a.plan_id + ' · ' + (a.decisiones_de_dani.length ? a.decisiones_de_dani.length + ' decisiones tuyas' : 'el orquestador dice que no hay decisiones tuyas'), { timeoutMs: 8000 })
   return { result: 'Plan ' + a.plan_id + ' aprobado y avisado al worker. Contale a Dani en dos líneas qué se aprobó y terminá tu turno.' }
 }
@@ -440,6 +522,7 @@ const HERRAMIENTAS = [
         texto: { type: 'string', description: 'El mensaje completo. La otra sesión no ve tu conversación' },
         palabras_de_dani: { type: 'string', description: 'Obligatorio en un pedido: lo que pidió Dani, copiado textual, sin traducir, resumir ni agregar nada. El mod lo compara con lo que escribió; para saltear una parte, «…»' },
         archivos: { type: 'array', items: { type: 'string' }, description: 'Obligatorio en un plan: rutas desde la raíz del repo que se van a crear, cambiar o borrar. Vale una carpeta terminada en / o un patrón con *, pero solo lo que de verdad vas a tocar. Al mandar el informe, el mod marca lo que quedó afuera' },
+        puntos: { type: 'array', items: { type: 'string' }, description: 'Obligatorio en una correccion: nombre corto de cada cosa que corregís. Si es la misma que ya pediste, exactamente el mismo nombre: el mod cuenta hasta 3 por punto' },
       },
       required: ['tipo', 'paso', 'texto'],
     },
@@ -467,9 +550,10 @@ const HERRAMIENTAS = [
           },
         },
         pendientes_de_dani: { type: 'array', items: { type: 'string' }, description: 'Decisiones de Dani que faltan. Si hay alguna, el plan no se aprueba' },
+        decidido_sin_preguntar: { type: 'array', items: { type: 'string' }, description: 'Lo que el plan resuelve y Dani no decidió: criterios técnicos, valores por defecto, casos que interpretaste. Una línea por cosa, en palabras simples. Lo lee en /canal. Ante la duda de si es técnico o de negocio, no va acá: preguntale' },
         nota: { type: 'string', description: 'Aclaraciones técnicas para el worker' },
       },
-      required: ['plan_id', 'decisiones_de_dani', 'pendientes_de_dani'],
+      required: ['plan_id', 'decisiones_de_dani', 'pendientes_de_dani', 'decidido_sin_preguntar'],
     },
   },
 ]
@@ -524,6 +608,7 @@ export const register: Register = on => {
       { name: 'worker', description: 'Esta sesión es el worker: hace todo lo del repo, lee las copias de los Docs y nunca las edita', argumentHint: '<pedido del orquestador>' },
       { name: 'rol', description: 'Muestra el rol de esta sesión (normal, orquestador, worker o sin rol)', immediate: true },
       { name: 'sin-rol', description: 'Sesión con poderes: sin rol, sin bloqueos y sin el protocolo de flujo-work', immediate: true },
+      { name: 'canal', description: 'Qué se dijeron el orquestador y el worker, qué se aprobó y qué se decidió sin preguntarte', argumentHint: '[todo]', immediate: true },
       { name: 'pausa', description: 'Frena al orquestador y al worker de este repo: sin mensajes, ediciones ni comandos hasta /seguir', immediate: true },
       { name: 'seguir', description: 'Levanta la /pausa y los hace seguir', argumentHint: '<mensaje opcional para los dos>', immediate: true },
     ]) {
@@ -540,6 +625,7 @@ export const register: Register = on => {
         $.ui.log('orquestador-worker: ' + herramienta.name + ' no se registró: ' + (err instanceof Error ? err.message : String(err)))
       }
     }
+    $.clock.every(60_000, () => void vigilar($).catch(() => undefined))
     const s = await cargar($)
     if (s.rol) await publicarFicha($, s.rol, s.root)
     if (s.rol) mostrarEstado($, s, await enPausa($, await $.session.id()))
@@ -548,6 +634,12 @@ export const register: Register = on => {
   })
 
   on('command.run', { command: ['orquestador', 'worker'] }, async ($, e) => activar($, e.command as Rol, e.args, esDani(e.origin)))
+
+  on('command.run', { command: 'canal' }, async ($, e) => {
+    const s = await cargar($)
+    const hora = (at: number) => new Date(at).toLocaleString('es-AR', { day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit', hour12: false })
+    return { text: verRegistro(await leerRegistro($, s.root || (await repoRoot($))), e.args.trim() === 'todo' ? 200 : 15, hora) }
+  })
 
   on('command.run', { command: ['pausa', 'seguir'] }, async ($, e) => {
     const s = await cargar($)

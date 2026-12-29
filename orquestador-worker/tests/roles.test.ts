@@ -170,7 +170,7 @@ test('un comando que choca no impide registrar los demás', async ($, on) => {
     return { value: undefined } as never
   })
   await $.session.start({ cwd: ROOT, surface: 'terminal', isInteractive: true })
-  expect(registrados).toEqual(['worker', 'rol', 'sin-rol', 'pausa', 'seguir'])
+  expect(registrados).toEqual(['worker', 'rol', 'sin-rol', 'canal', 'pausa', 'seguir'])
   expect(avisos.join('\n')).toMatch(/\/orquestador no se registró/)
 })
 

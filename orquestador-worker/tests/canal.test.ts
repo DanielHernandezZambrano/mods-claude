@@ -28,7 +28,7 @@ test('mensajes: cada rol manda lo suyo y el pedido lleva las palabras de Dani', 
 
 test('aprobacionInvalida: no aprueba con decisiones de Dani pendientes ni un plan viejo', () => {
   const p = { estado: 'pendiente' as const, plan: 'F1-a', at: 1 }
-  const a = { plan_id: 'F1-a', decisiones_de_dani: [], pendientes_de_dani: [] as string[] }
+  const a = { plan_id: 'F1-a', decisiones_de_dani: [], pendientes_de_dani: [] as string[], decidido_sin_preguntar: [] as string[] }
   expect(aprobacionInvalida(a, p)).toBe(undefined)
   expect(aprobacionInvalida({ ...a, pendientes_de_dani: ['¿quién puede borrar?'] }, p)).toMatch(/quién puede borrar/)
   expect(aprobacionInvalida({ ...a, plan_id: 'F1-viejo' }, p)).toMatch(/no es el último/)
@@ -111,9 +111,9 @@ test('enviar y aprobar_plan: el orquestador manda, aprueba y el permiso queda es
   await $.command.run({ command: 'orquestador', args: 'quiero un descuento para clientes frecuentes', origin: dani } as never)
   expect(JSON.parse(disco[CANAL + 'o.ficha.json']!)).toEqual(ficha('o', 'orquestador'))
 
-  expect((await llamar(APROBAR, { plan_id: 'F1-a', decisiones_de_dani: [], pendientes_de_dani: ['p'] })).deny).toMatch(/sin tomar/)
+  expect((await llamar(APROBAR, { plan_id: 'F1-a', decisiones_de_dani: [], pendientes_de_dani: ['p'], decidido_sin_preguntar: [] })).deny).toMatch(/sin tomar/)
   // una decisión que Dani no tomó no pasa, ni citando lo que firmó el propio orquestador en el Doc
-  const con = (cita: string, fuente = 'dani') => llamar(APROBAR, { plan_id: 'F1-a', decisiones_de_dani: [{ decision: 'd', cita, fuente }], pendientes_de_dani: [] })
+  const con = (cita: string, fuente = 'dani') => llamar(APROBAR, { plan_id: 'F1-a', decisiones_de_dani: [{ decision: 'd', cita, fuente }], pendientes_de_dani: [], decidido_sin_preguntar: ['nombre del parámetro'] })
   expect((await con('que sea del 5%')).deny).toMatch(/no está en lo que Dani escribió[\s\S]*quiero un descuento/)
   expect((await con('los admin pueden borrar todo', 'doc')).deny).toMatch(/no está en el Doc/)
   // lo que llega de otra sesión no son palabras de Dani
@@ -127,9 +127,23 @@ test('enviar y aprobar_plan: el orquestador manda, aprueba y el permiso queda es
   expect((await llamar(ENVIAR, { tipo: 'pedido', paso: 'F2', texto: 'x', palabras_de_dani: 'quiero un descuento para todos los clientes' })).deny).toMatch(/no es lo que escribió Dani/)
   expect((await llamar(ENVIAR, { tipo: 'pedido', paso: 'F2', texto: 'x', palabras_de_dani: 'Quiero un descuento … clientes frecuentes' })).result).toMatch(/Enviado al worker/)
   expect(JSON.parse(disco[CANAL + 'w.permiso.json']!).estado).toBe('revocado')
+  // tres correcciones por punto; la cuarta la frena el mod hasta que hable Dani
+  const corregir = (...puntos: string[]) => llamar(ENVIAR, { tipo: 'correccion', paso: 'F2', texto: 'x', puntos })
+  expect((await llamar(ENVIAR, { tipo: 'correccion', paso: 'F2', texto: 'x' })).deny).toMatch(/puntos/)
+  await corregir('Nombres de tests')
+  await corregir('nombres de tests', 'rollback')
+  expect((await corregir('Nombres de tests')).result).toMatch(/«Nombres de tests» 3 de 3, «rollback» 1 de 3/)
+  expect((await corregir('nombres de tests')).deny).toMatch(/ya van 3/)
+  expect((await corregir('rollback')).result).toMatch(/Enviado/)
+  await $.prompt.submit({ text: 'poné test_x', wait: false, origin: dani } as never)
+  expect((await corregir('nombres de tests')).result).toMatch(/«nombres de tests» 1 de 3/)
+  const canal = (await $.command.run({ command: 'canal', args: '', origin: dani } as never)).text!
+  expect(canal).toMatch(/✗ orquestador · rechazo F1: quiso aprobar/)
+  expect(canal).toMatch(/✓ orquestador · aprobado F1: plan F1-a\n\s+vos: d \(«5%»\)\n\s+⚠ sin preguntarte: nombre del parámetro/)
+  expect(canal).toMatch(/tope de correcciones en «nombres de tests»/)
   // el worker no se aprueba solo
   await $.command.run({ command: 'worker', args: 'x' } as never)
-  expect((await llamar(APROBAR, { plan_id: 'F2-a', decisiones_de_dani: [], pendientes_de_dani: [] })).deny).toMatch(/los aprueba el orquestador/)
+  expect((await llamar(APROBAR, { plan_id: 'F2-a', decisiones_de_dani: [], pendientes_de_dani: [], decidido_sin_preguntar: ['nombre del parámetro'] })).deny).toMatch(/los aprueba el orquestador/)
   await $.command.run({ command: 'orquestador', args: '' } as never)
 
   // el informe del worker llega con el control de git arriba

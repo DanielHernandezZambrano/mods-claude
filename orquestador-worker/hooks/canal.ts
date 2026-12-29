@@ -54,13 +54,16 @@ export function elegirPar(yo: Ficha, fichas: readonly Ficha[], vivas: ReadonlySe
   return { ok: false, motivo: 'hay ' + lista.length + ' sesiones con rol ' + rol + ' para este repo y no sé cuál es la tuya. Pedile a Dani que cierre la que sobra o corra /sin-rol en ella.' }
 }
 
-export type Mensaje = { tipo: string; paso: string; texto: string; palabras_de_dani?: string; archivos?: string[] }
+export type Mensaje = { tipo: string; paso: string; texto: string; palabras_de_dani?: string; archivos?: string[]; puntos?: string[] }
 
 /** Por qué no se puede mandar, o undefined. */
 export function mensajeInvalido(rol: RolCanal, m: Mensaje): string | undefined {
   if (!TIPOS[rol].includes(m.tipo)) return 'el ' + rol + ' manda ' + TIPOS[rol].join(', ') + '; «' + m.tipo + '» no.'
   if (!m.paso?.trim() || !m.texto?.trim()) return 'faltan paso o texto.'
   if (m.tipo === 'pedido' && !m.palabras_de_dani?.trim()) return 'un pedido lleva en palabras_de_dani lo que pidió Dani, textual, para que el worker lo compare con tu traducción.'
+  if (m.tipo === 'correccion' && !(Array.isArray(m.puntos) && m.puntos.some(p => typeof p === 'string' && p.trim()))) {
+    return 'una correccion lleva en puntos el nombre corto de cada cosa que corregís; si repetís un punto, con el mismo nombre. Si no ves ese campo, volvé a cargar el esquema con ToolSearch.'
+  }
   if (m.tipo === 'plan' && !(Array.isArray(m.archivos) && m.archivos.every(a => typeof a === 'string'))) {
     return 'un plan lleva en archivos la lista de lo que vas a crear, cambiar o borrar ([] si no toca ninguno). Si no ves ese campo, volvé a cargar el esquema con ToolSearch.'
   }
@@ -78,13 +81,14 @@ export function armarMensaje(rol: RolCanal, m: Mensaje, planId?: string, control
   return partes.join('\n\n')
 }
 
-export type Aprobacion = { plan_id: string; decisiones_de_dani: readonly Decision[]; pendientes_de_dani: readonly string[] }
+export type Aprobacion = { plan_id: string; decisiones_de_dani: readonly Decision[]; pendientes_de_dani: readonly string[]; decidido_sin_preguntar: readonly string[] }
 
 /** Por qué no se puede aprobar, o undefined. */
 export function aprobacionInvalida(a: Aprobacion, permiso: Permiso | null): string | undefined {
   if (!Array.isArray(a.pendientes_de_dani) || !Array.isArray(a.decisiones_de_dani)) {
     return 'decisiones_de_dani y pendientes_de_dani son listas ([] si no hay). Si el esquema que tenés dice otra cosa, volvé a cargarlo con ToolSearch.'
   }
+  if (!Array.isArray(a.decidido_sin_preguntar)) return 'falta decidido_sin_preguntar: lo que resolviste vos sin consultarle a Dani ([] si nada). Lo ve en /canal. Si no ves ese campo, volvé a cargar el esquema con ToolSearch.'
   if (a.decisiones_de_dani.some(d => !d?.decision?.trim() || !d?.cita?.trim())) return 'cada decisión lleva decision, cita y fuente.'
   if (a.pendientes_de_dani.length) return 'quedan decisiones de Dani sin tomar: ' + a.pendientes_de_dani.join(' | ') + '. Preguntáselas y aprobá cuando conteste.'
   if (!permiso || permiso.estado === 'revocado') return 'el worker no tiene un plan esperando aprobación.'

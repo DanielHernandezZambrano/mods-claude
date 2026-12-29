@@ -45,6 +45,7 @@ Necesita Cinnamon (X11) y `wmctrl`. El click enfoca la ventana exacta en termina
 
 - `/orquestador <mensaje>`: la sesión pasa a ser el orquestador y le manda el mensaje.
 - `/worker <mensaje>`: la sesión pasa a ser el worker y le manda el pedido.
+- `/canal`: qué se dijeron las dos sesiones y qué se decidió (`/canal todo` muestra todo).
 - `/pausa` y `/seguir <mensaje opcional>`: frenan y reanudan a las dos sesiones.
 - `/rol`: muestra el rol activo (normal, orquestador, worker o sin rol).
 - `/sin-rol`: sesión con poderes: sin rol, sin bloqueos y sin el protocolo de flujo-work. Push y `Co-Authored-By` siguen bloqueados.
@@ -58,6 +59,9 @@ Salvaguardas que aplica el mod, sin depender de que Claude obedezca:
 
 - **Citas verificadas:** un pedido lleva las palabras textuales de la persona, y cada decisión de negocio de un plan aprobado lleva su cita. El mod las busca en lo que escribió o eligió en las terminales de ese repo (o en la copia del Doc, sin contar lo firmado por el orquestador). Rechaza la cita inventada, la pregunta y la frase a la que le recortaron un «no» o un «salvo». Para eso guarda en `~/.claude/plugins/store/` los últimos 300 mensajes por rol y repo, sin las líneas que parecen traer una credencial.
 - **Archivos fuera del plan:** el plan declara qué archivos toca, y el mod antepone al informe lo que git muestra y no estaba declarado.
+- **Tope de correcciones:** hasta 3 por punto, contadas por el mod. La cuarta se rechaza hasta que la persona escriba en la terminal del orquestador.
+- **Aviso de traba:** si queda algo pendiente y el worker está quieto 5 minutos, espera un permiso o se cerró, avisa en la terminal del orquestador y con `notify-send`.
+- **`/canal`:** los últimos movimientos, qué decidió la persona en cada plan aprobado y qué resolvió el orquestador sin preguntarle.
 - **`/pausa` y `/seguir`:** frenan y reanudan a las dos sesiones desde cualquiera de ellas. En pausa solo pueden leer y contestar.
 
 Las decisiones de negocio y funcionalidad, el push, el merge y los comandos que cambian algo en un servidor quedan para la persona. Los dos roles tienen bloqueados `ssh` que escribe, `scp`/`rsync` hacia afuera y `aws` que no sea consulta (por patrones: ayuda, pero no es una garantía). Después de un `/clear` hay que volver a correr el comando del rol.
