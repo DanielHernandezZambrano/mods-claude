@@ -13,7 +13,7 @@ import type { Destino } from './bash.ts'
 const VAULT = '/home/dani-h/ob_mint'
 const TOOL = 'mcp__flujo-work__cerrar_fase' as const
 const EDIT_TOOLS = ['Edit', 'Write', 'NotebookEdit'] as const
-// Siempre editables: el archivo del plan, las memorias y la bitácora local (<repo>/sesiones/)
+// Siempre editables: el archivo del plan, las memorias, la bitácora local (<repo>/sesiones/) y Obsidian
 const CLAUDE_DIR = /\/\.claude\//
 
 type State = {
@@ -50,6 +50,7 @@ export function adviceFor(pct: number, s: State, idleMin: number): string | unde
 
 /** `root` es la raíz del repo del archivo: solo su sesiones/ es bitácora, no un app/sesiones/ del código. */
 export function isEditAllowed(path: string, root: string): boolean {
+  if (path.startsWith(VAULT + '/')) return !/\/(?:\.\.|Credenciales)(?:\/|$)/i.test(path)
   return CLAUDE_DIR.test(path) || (root !== '' && path.startsWith(root.replace(/\/$/, '') + '/sesiones/'))
 }
 
@@ -173,6 +174,53 @@ const RULES = [
   '- Podés mergear entre ramas locales. Nunca ejecutes git push ni gh que escriba en el remoto (pr create/merge, repo sync, release create): lo hace Dani.',
   '- No esquives los bloqueos editando archivos por Bash (sed -i, heredocs, redirecciones).',
 ].join('\n')
+
+// --- cierre --------------------------------------------------------------
+
+/** Va en todas las sesiones, con el rol que tengan: también /sin-rol y el orquestador. */
+export const DOCUMENTAR = [
+  'Documentar y cerrar (regla de Dani, en todas las sesiones):',
+  '- Documentá sin que te lo pida, a medida que avanzás: la bitácora sesiones/AAAA-MM-DD.md si el repo la tiene, las memorias, los Google Docs del proyecto si los hay y Obsidian (' + VAULT + ') si hay algo que sumar.',
+  '- Si pide cerrar o dice que se va, es porque se va: guardá todo y terminá, sin preguntas, recordatorios ni comandos. Lo pendiente queda escrito.',
+  '- Al empezar otra sesión, buscá en la bitácora y las memorias el bloque «Para retomar con Dani»: ahí sí hacele las preguntas y recordale lo que le toca. Lo resuelto, sacalo.',
+].join('\n')
+
+const MARCA_CIERRE = 'CIERRE DE SESIÓN'
+
+/** ¿Dani está cerrando? `delCanal` es el aviso que el orquestador le pasa al worker. */
+export function esCierre(texto: string, delCanal = false): boolean {
+  if (delCanal) return texto.includes(MARCA_CIERRE)
+  // Sin acentos y con las letras repetidas juntas: «cieerren», «cerrá»
+  const t = texto.normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase().replace(/(.)\1+/g, '$1').replace(/\s+/g, ' ').trim()
+  if (t.length > 400) return false
+  return (
+    /\b(?:cer(?:a|en|emos|amos)|cier(?:a|e|en|o))\b(?:.{0,30}\b(?:sesion(?:es)?|por hoy|bitacoras?|el dia|todo)\b|[.! ]*$)/.test(t) ||
+    /\bme voy\b(?! a [a-z]+r\b)|\bme voy a (?:dormir|descansar)\b/.test(t) ||
+    /\bhasta manana\b|\b(?:seguimos|sigo|nos vemos) manana\b|\bmanana (?:seguimos|sigo)\b|\b(?:dejamos|dejalo|terminamos|cortamos|paramos|listo) por hoy\b/.test(t)
+  )
+}
+
+/** Lo que hay que guardar al cerrar, según quién escribe qué. */
+export function pasosDeCierre(rol: string): string {
+  const docs = 'Google Docs del proyecto, si los hay: estado, hallazgos y decisiones de hoy, y bajá la copia local. Si no hay y harían falta, no los crees: anotá que hay que pedirle permiso a Dani.'
+  const repo = [
+    'Bitácora sesiones/AAAA-MM-DD.md, si el repo la tiene: qué se hizo, cómo se verificó, qué decidió Dani, qué quedó a medias (rama, carpeta y archivos). Si es un repo git, commiteala: solo ese archivo y lo que ya esté terminado, nunca código a medias.',
+    'Obsidian (' + VAULT + '), si hay algo que sumar: la nota del proyecto y el diario de hoy. Nunca Credenciales/.',
+  ]
+  const memorias = 'Memorias: lo que cambió, lo que decidió Dani y dónde retomar. Corregí o borrá lo que quedó viejo.'
+  const pasos =
+    rol === 'orquestador'
+      ? ['Primero avisale al worker con ' + ENVIAR + ' (tipo respuesta), con un texto que empiece con «' + MARCA_CIERRE + '»: que frene en un punto seguro y guarde lo suyo. Él se ocupa de la bitácora y de Obsidian; no esperes su respuesta para seguir con lo tuyo.', docs, memorias]
+      : rol === 'worker'
+        ? ['Frená en un punto seguro.', ...repo, memorias, 'Los Google Docs los actualiza el orquestador: mandale en un informe corto lo que tenga que ir ahí y lo que haya que preguntarle a Dani.']
+        : [...repo, memorias, docs]
+  return [
+    'CIERRE (mod flujo-work): parece que Dani está cerrando. Si hablaba de otra cosa, ignorá esto. Si cierra, hacelo todo ahora, sin que lo repita:',
+    ...pasos.map((p, i) => i + 1 + '. ' + p),
+    pasos.length + 1 + '. Lo que falte preguntarle o que le toque a él (decisiones, push, merge, comandos) va en la ' + (rol === 'orquestador' ? 'memoria' : 'bitácora, o en la memoria si no hay,') + ' bajo «Para retomar con Dani», con el contexto y el ejemplo que necesite para contestar otro día.',
+    'No le hagas preguntas, no abras AskUserQuestion, no le des comandos ni le recuerdes pendientes: se está yendo. Contestá en una o dos líneas qué guardaste. Si algo no se pudo guardar, decilo ahí.',
+  ].join('\n')
+}
 
 const SIN_PLAN =
   'flujo-work: todavía no hay un plan aprobado. Entrá en modo plan (EnterPlanMode), investigá y presentá el plan por fases con ExitPlanMode. Si Dani ya lo aprobó a mano, que corra /plan-ok.'
@@ -404,6 +452,9 @@ export const register: Register = on => {
     if (!s.ultimoCierre) Object.assign(s, cierreEnMemoria ?? { ultimoCierre: lastActivity })
     if (!s.desde) s.desde = s.ultimoCierre
     const context: string[] = []
+    // El cierre va siempre, también con el flujo apagado
+    const origen = e.origin as { kind: string; name?: string }
+    if (!e.command && cuentaParaProtocolo(origen) && esCierre(e.text, origen.kind === 'plugin')) context.push(pasosDeCierre(await rolDeSesion($)))
     if (!s.disabled && !e.command) {
       const conProtocolo = !sinProtocolo(await rolDeSesion($))
       if (!s.started && cuentaParaProtocolo(e.origin as { kind: string; name?: string })) {
@@ -411,8 +462,9 @@ export const register: Register = on => {
         if (conProtocolo) context.push(await buildProtocol($))
       }
       const tokens = await tokensDeContexto($)
-      if (conProtocolo && faltanReglas(s, tokens)) {
-        context.push(reglas(await esRepoGit($)))
+      if (faltanReglas(s, tokens)) {
+        if (conProtocolo) context.push(reglas(await esRepoGit($)))
+        context.push(DOCUMENTAR)
         s.reglasEnviadas = true
         s.tokens = tokens ?? 0
       }

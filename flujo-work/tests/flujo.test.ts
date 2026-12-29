@@ -1,5 +1,5 @@
 import { expect, mock, test } from 'claude-code/testing'
-import { adviceFor, faltanReglas, aliasesDePush, commitConCoautor, cuentaParaProtocolo, escriturasBash, escriturasFueraDeTmp, esPush, isEditAllowed, pasoPlan, reglas, sinProtocolo, planVigente, protocoloDeWorker } from '../hooks/register.ts'
+import { adviceFor, faltanReglas, aliasesDePush, commitConCoautor, cuentaParaProtocolo, DOCUMENTAR, esCierre, pasosDeCierre, escriturasBash, escriturasFueraDeTmp, esPush, isEditAllowed, pasoPlan, reglas, sinProtocolo, planVigente, protocoloDeWorker } from '../hooks/register.ts'
 
 const BASE = { started: true, disabled: false, planApproved: true, justCommitted: null }
 
@@ -60,6 +60,37 @@ test('sin plan, los temporales son libres aunque la ruta venga en una variable',
   expect(escriturasFueraDeTmp('echo x > $NADIE/main.py', repo).map(d => d.exacta)).toEqual([false])
   // como hasta ahora, cp, mv, rm y mkdir no se miran
   expect(fuera('mkdir -p z; cp a b; mv b c; rm c')).toEqual([])
+})
+
+test('esCierre: cuando Dani se va, no cuando habla de cerrar otra cosa', () => {
+  for (const c of [
+    'cerra sesion, ya me voy', 'commitea y cerra por hoy', 'claro, y que cierre bitacora el tambien', 'cieerren todo', 'Cerrá', 'dale, cierren.', 'me voy', 'me voy a dormir',
+    'hasta mañana', 'lo dejamos por hoy', 'mañana seguimos',
+  ]) expect([c, esCierre(c)]).toEqual([c, true])
+  for (const c of [
+    'cerrá el modal al guardar', 'el botón de cerrar sesión no anda', 'me voy a fijar', 'me voy a estar ejercitando, avancen', 'cerrar_fase falló', 'seguí con lo de mañana', 'la fase cierra con un commit', '',
+  ]) expect([c, esCierre(c)]).toEqual([c, false])
+  // por el canal, solo con la marca
+  expect(esCierre('[orquestador → worker] RESPUESTA · F1\nCIERRE DE SESIÓN: Dani se va.', true)).toBe(true)
+  expect(esCierre('cerrá por hoy', true)).toBe(false)
+})
+
+test('pasosDeCierre: todos guardan y nadie pregunta; cada rol, lo suyo', () => {
+  for (const rol of ['', 'sin-rol', 'worker', 'orquestador']) {
+    expect(pasosDeCierre(rol)).toMatch(/Memorias/)
+    expect(pasosDeCierre(rol)).toMatch(/Para retomar con Dani/)
+    expect(pasosDeCierre(rol)).toMatch(/No le hagas preguntas/)
+  }
+  for (const rol of ['', 'sin-rol']) for (const x of [/Bitácora/, /Obsidian/, /Google Docs/, /pedirle permiso/]) expect(pasosDeCierre(rol)).toMatch(x)
+  expect(pasosDeCierre('orquestador')).toMatch(/CIERRE DE SESIÓN/)
+  expect(pasosDeCierre('orquestador')).not.toMatch(/commiteala/)
+  expect(pasosDeCierre('worker')).toMatch(/los actualiza el orquestador/)
+})
+
+test('Obsidian se puede escribir sin plan, menos Credenciales', () => {
+  expect(isEditAllowed('/home/dani-h/ob_mint/Diario/2026-12-29.md', '')).toBe(true)
+  expect(isEditAllowed('/home/dani-h/ob_mint/Credenciales/x.md', '')).toBe(false)
+  expect(isEditAllowed('/home/dani-h/ob_mint/../work/app/x.py', '')).toBe(false)
 })
 
 test('esPush: escribir unas instrucciones con git push no es pushear; correrlas sí', () => {
@@ -231,6 +262,7 @@ test('sinProtocolo: orquestador y sin-rol se saltean el flujo; worker y normal n
 })
 
 for (const rol of ['orquestador', 'sin-rol']) test('con rol ' + rol + ': sin protocolo, sin reglas de fases y sin bloqueo por plan', async ($, on) => {
+  mock.clock(on, { now: 1_000_000 })
   mock.store(on)
   mock.env(on, { HOME: '/home/dani-h' })
   on('session.start', (_$, e) => ({ cwd: e.cwd }))
@@ -253,7 +285,11 @@ for (const rol of ['orquestador', 'sin-rol']) test('con rol ' + rol + ': sin pro
   const deny = async (input: unknown) => ((await $.tool.call(input as never)) as { deny?: string }).deny
 
   const first = await $.prompt.submit({ text: 'hola', wait: false, origin: { kind: 'composer' } } as never)
-  expect((first as { context?: string[] }).context ?? []).toEqual([])
+  // Lo único que recibe es la regla de documentar, una vez
+  expect((first as { context?: string[] }).context ?? []).toEqual([DOCUMENTAR])
+  const enviar = async (text: string) => ((await $.prompt.submit({ text, wait: false, origin: { kind: 'composer' } } as never)) as { context?: string[] }).context ?? []
+  expect(await enviar('seguí')).toEqual([])
+  expect(await enviar('cerrá sesión, ya me voy')).toEqual([pasosDeCierre(rol)])
   expect(await deny({ tool: 'Write', file_path: '/home/dani-h/work/coresa_core/auditoria/docs_google/plan.md', content: '' })).toBe(undefined)
   expect(await deny({ tool: 'Bash', command: 'mv auditoria/docs_google/plan.md auditoria/docs_google/historial/p.md > /dev/null' })).toBe(undefined)
   // push y Co-Authored-By siguen bloqueados
