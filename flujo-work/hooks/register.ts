@@ -57,11 +57,26 @@ const GIT = String.raw`(?:^|[;&|(\n]\s*|\b(?:sudo|env|command)\s+)git(?:\s+(?:-[
 // `gh` con los subcomandos que escriben en el remoto
 const GH_REMOTO = String.raw`(?:^|[;&|(\n]\s*|\b(?:sudo|env|command)\s+)gh\s+(?:repo\s+sync|pr\s+(?:create|merge)|release\s+create|repo\s+create\b[^;&|\n]*\s--push)(?![\w-])`
 
+// Algo que puede correr lo que trae un heredoc, o el archivo que se escribió con él
+const INTERPRETE = /(?:^|[\s;&|(/])(?:bash|sh|zsh|dash|ksh|ssh|source|eval|exec|xargs|chmod)(?=\s|$)|(?:^|[;&|(\n])\s*\.{0,2}\/\S|(?:^|[;&|(\n])\s*\.\s/
+
+/**
+ * El comando sin los heredocs que solo son texto (instrucciones, un README). Si algo del comando puede
+ * correrlos, o el heredoc evalúa `$(...)`, quedan.
+ */
+export function sinTextos(comando: string): string {
+  const cuerpo = /(<<-?\s*(['"]?)(\w+)\2[^\n]*\n)([\s\S]*?)(\n[ \t]*\3[ \t]*(?=\n|$))/g
+  const resto = comando.replace(cuerpo, '$1')
+  if (INTERPRETE.test(resto)) return comando
+  return comando.replace(cuerpo, (todo: string, abre: string, comilla: string, _fin: string, texto: string, cierra: string) => (!comilla && /\$\(|`/.test(texto) ? todo : abre + cierra))
+}
+
 /**
  * `git push` en cualquier parte del comando (también `git -C <ruta> push`), un alias de git que pushea,
  * o un `gh` que escribe en el remoto (pr create/merge, repo sync, release create, repo create --push).
  */
-export function esPush(comando: string, aliases: readonly string[] = []): boolean {
+export function esPush(completo: string, aliases: readonly string[] = []): boolean {
+  const comando = sinTextos(completo)
   const subcomandos = ['push', ...aliases.map(a => a.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'))].join('|')
   return new RegExp(GIT + '(?:' + subcomandos + String.raw`)(?![\w-])`).test(comando) || new RegExp(GH_REMOTO).test(comando)
 }

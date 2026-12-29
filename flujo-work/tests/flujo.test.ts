@@ -40,6 +40,17 @@ test('escriturasBash encuentra los archivos que un comando escribe', () => {
   expect(escriturasBash('diff <(ls a) <(ls b)')).toEqual([])
 })
 
+test('esPush: escribir unas instrucciones con git push no es pushear; correrlas sí', () => {
+  const doc = "cat > pasos.md <<'E'\n1. Subir la rama:\ngit push origin main\nE\n"
+  expect(esPush(doc)).toBe(false)
+  expect(esPush(doc + 'python3 armar.py && ls')).toBe(false)
+  expect(esPush("python3 - <<'E'\nt = '''\ngh pr create --fill\n'''\nE")).toBe(false)
+  for (const c of [
+    doc + 'git push', "bash <<'E'\ngit push\nE", "ssh srv <<E\ngit push\nE", "cat > x.sh <<'E'\ngit push\nE\nbash x.sh", "cat > x <<'E'\ngit push\nE\nchmod +x x && ./x",
+    "cat > x <<'E'\ngit push\nE\n. x", "cat > x <<'E'\ngit push\nE\nsource x", 'cat > x <<E\n$(\ngit push)\nE', "cat <<'E' | sh\ngit push\nE", "cat > /tmp/x <<'E'\ngit push\nE\n/tmp/x",
+  ]) expect([c, esPush(c)]).toEqual([c, true])
+})
+
 test('esPush y commitConCoautor reconocen el comando git', () => {
   expect(esPush('git push')).toBe(true)
   expect(esPush('git add a && git push origin main')).toBe(true)
