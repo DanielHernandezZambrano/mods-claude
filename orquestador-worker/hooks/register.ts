@@ -1,5 +1,6 @@
 import type { EngineInterface, Register } from 'claude-code'
 import { TIPOS, aprobacionInvalida, armarMensaje, elegirPar, mensajeInvalido, otroRol, parseLineas, tocaServidor } from './canal.ts'
+import { destinosBash, normalizarRuta } from './bash.ts'
 import type { Aprobacion, Ficha, Mensaje, Par, Permiso } from './canal.ts'
 import { citaVerificada, citasFalsas, controlDeArchivos, parseRamas, permitidaEnPausa, respuestasDe, sumarDicho, ultimosDichos } from './controles.ts'
 import type { Rama } from './controles.ts'
@@ -75,7 +76,7 @@ export function armarPrompt(rol: Rol, plantilla: string, equipo: Equipo | null, 
 
 function dentro(path: string, dir: string): boolean {
   const d = dir.replace(/\/+$/, '') + '/'
-  return path.startsWith(d)
+  return (path + '/').startsWith(d)
 }
 
 /** ¿Puede este rol editar `path` (absoluto)? */
@@ -94,41 +95,16 @@ export function gitQueEscribe(comando: string): boolean {
   return new RegExp(GIT + GIT_ESCRIBE).test(comando)
 }
 
-const DESTINO = String.raw`[^\s;&|<>()]+`
-
-/**
- * Archivos que un comando Bash escribiría o borraría: redirecciones, `tee`, `sed -i`/`perl -i`, `dd of=`,
- * `truncate`, y todos los operandos de `cp`, `mv`, `rm`, `touch`, `mkdir`, `ln`. Best effort.
- */
+/** Lo que escribe un comando, tal como está escrito. */
 export function escriturasBash(comando: string): string[] {
-  const plano = comando
-    .replace(/<<-?\s*(['"]?)(\w+)\1([^\n]*)\n[\s\S]*?\n[ \t]*\2[ \t]*(?=\n|$)/g, '<<$2$3')
-    .replace(/"(?:[^"\\]|\\.)*"|'[^']*'/g, '""')
-  const destinos: string[] = []
-  for (const m of plano.matchAll(new RegExp(String.raw`(?:^|[^<>])[&\d]?>>?(?!&)\s*(` + DESTINO + ')', 'g'))) destinos.push(m[1]!)
-  for (const m of plano.matchAll(new RegExp(String.raw`\btee\s+(?:-\S+\s+)*(` + DESTINO + ')', 'g'))) destinos.push(m[1]!)
-  for (const m of plano.matchAll(new RegExp(String.raw`\bdd\b[^;&|\n]*\bof=(` + DESTINO + ')', 'g'))) destinos.push(m[1]!)
-  for (const segmento of plano.split(/[;&|\n]+/)) {
-    const t = segmento.trim().split(/\s+/).filter(x => x !== 'sudo' && x !== '')
-    const cmd = t[0]
-    const args = t.slice(1)
-    const enLugar = (cmd === 'sed' || cmd === 'perl') && args.some(x => /^-[^-]*i/.test(x) || x.startsWith('--in-place'))
-    if ((enLugar || cmd === 'truncate') && args.length) destinos.push(args[args.length - 1]!)
-    if (cmd && ['cp', 'mv', 'rm', 'touch', 'mkdir', 'ln', 'rmdir'].includes(cmd)) {
-      // cp solo escribe el destino; los demás tocan todos sus operandos
-      const ops = args.filter(x => !x.startsWith('-') && x !== '""')
-      if (cmd === 'cp' || cmd === 'ln') { if (ops.length) destinos.push(ops[ops.length - 1]!) }
-      else destinos.push(...ops)
-    }
-  }
-  return destinos
+  return destinosBash(comando, '/').map(d => d.texto)
 }
 
 export type Llamada = { tool: string; file_path?: string; notebook_path?: string; command?: string }
 
 /** El motivo del bloqueo, o undefined si el rol puede hacer la llamada. */
-export function bloqueo(rol: Rol, e: Llamada, root: string, cwd: string, copias: string): string | undefined {
-  const absoluto = (p: string) => (p.startsWith('/') ? p : cwd.replace(/\/+$/, '') + '/' + p)
+export function bloqueo(rol: Rol, e: Llamada, root: string, cwd: string, copias: string, home = ''): string | undefined {
+  const absoluto = (p: string) => normalizarRuta(p.startsWith('/') ? p : cwd + '/' + p)
   const carpeta = root + '/' + copias + '/'
   if (e.tool === 'Edit' || e.tool === 'Write' || e.tool === 'NotebookEdit') {
     const path = absoluto(String(e.file_path ?? e.notebook_path ?? ''))
@@ -146,14 +122,20 @@ export function bloqueo(rol: Rol, e: Llamada, root: string, cwd: string, copias:
     if (rol === 'orquestador' && gitQueEscribe(comando)) {
       return 'orquestador-worker: el orquestador no cambia ramas, índice ni historia (git solo para leer: log, diff, show, status, fetch). Eso lo hace el worker.'
     }
-    for (const destino of escriturasBash(comando)) {
-      const abs = absoluto(destino)
-      if (ESTADO_CANAL.test(abs) || /\.claude\/state\/orquestador-worker/.test(destino)) return NO_ESTADO
-      if (/^\/(?:tmp|dev)\//.test(abs)) continue
-      if (!edicionPermitida(rol, abs, root, copias)) {
+    for (const d of destinosBash(comando, cwd, home)) {
+      if (ESTADO_CANAL.test(d.ruta) || /\.claude\/state\/orquestador-worker/.test(d.texto)) return NO_ESTADO
+      if (/^\/(?:tmp|dev)\//.test(d.ruta)) continue
+      const enCopias = dentro(d.ruta, root + '/' + copias)
+      // De una ruta que no se conoce entera, el worker solo se frena si el comando nombra las copias
+      const dudosa = !d.exacta && !enCopias && (rol === 'orquestador' || (carpeta.startsWith(d.ruta) && comando.includes(copias)))
+      if (dudosa && !CLAUDE_PROPIO.test(d.ruta)) {
+        return 'orquestador-worker: no puedo saber dónde escribe ' + d.texto + '. Si es un lugar permitido, repetí el comando con la ruta completa. El ' + rol + (rol === 'orquestador' ? ' solo escribe en ' : ' no escribe en ') + carpeta + '.'
+      }
+      if (d.exacta || enCopias ? !edicionPermitida(rol, d.ruta, root, copias) : false) {
+        const cual = d.texto + (d.texto === d.ruta ? '' : ' → ' + d.ruta)
         return rol === 'orquestador'
-          ? 'orquestador-worker: el orquestador solo escribe en ' + carpeta + ' (este comando escribe ' + destino + ').'
-          : 'orquestador-worker: el worker no escribe en ' + carpeta + ' (este comando escribe ' + destino + ').'
+          ? 'orquestador-worker: el orquestador solo escribe en ' + carpeta + ' (este comando escribe ' + cual + ').'
+          : 'orquestador-worker: el worker no escribe en ' + carpeta + ' (este comando escribe ' + cual + ').'
       }
     }
     return undefined
@@ -692,7 +674,7 @@ export const register: Register = on => {
       mostrarEstado($, s, true)
       return { deny: 'orquestador-worker: Dani puso /pausa. No busques otra forma: terminá el turno y esperá a que corra /seguir.' }
     }
-    const motivo = bloqueo(s.rol, e as unknown as Llamada, s.root, await $.session.cwd(), s.copias)
+    const motivo = bloqueo(s.rol, e as unknown as Llamada, s.root, await $.session.cwd(), s.copias, (await $.env.get('HOME')) ?? '')
     return motivo ? { deny: motivo } : next(e)
   })
 
