@@ -481,7 +481,9 @@ async function aprobar($: EngineInterface, s: Estado, a: Aprobacion & { nota?: s
     await anotar($, s, { tipo: 'rechazo', paso: permiso!.paso ?? a.plan_id, resumen: 'quiso aprobar con una cita que no sirve: ' + resumir(falsas.map(f => f.decision.decision).join(', ')) })
     return {
       deny: 'orquestador-worker: no se aprueba. Citas que no sirven:\n' +
-        falsas.map(f => '- ' + f.decision.decision + ', «' + f.decision.cita + '»: ' + f.motivo).join('\n') + '\nSi Dani lo decidió, copiá la frase completa. Si no, preguntáselo: no lo decidas vos.\n' + ultimosDichos(dichos),
+        falsas.map(f => '- ' + f.decision.decision + ', «' + f.decision.cita + '»: ' + f.motivo).join('\n') + '\nSi Dani lo decidió, copiá la frase completa. Si no, preguntáselo: no lo decidas vos.' +
+        // Lo que escribió Dani no ayuda a corregir una cita del Doc
+        (falsas.some(f => f.decision.fuente !== 'doc') ? '\n' + ultimosDichos(dichos) : ''),
     }
   }
   const { estado: antes, plan: planAntes, at: _a, ...resto } = permiso!

@@ -1,5 +1,5 @@
 import { expect, test } from 'claude-code/testing'
-import { citaEnganosa, citaVerificada, controlDeArchivos, docSinFirmados, entradasAmplias, fueraDelPlan, respuestasDe, sumarDicho } from '../hooks/controles.ts'
+import { citaEnganosa, citasFalsas, citaVerificada, controlDeArchivos, docSinFirmados, entradasAmplias, fueraDelPlan, respuestasDe, sumarDicho } from '../hooks/controles.ts'
 
 test('citaVerificada: textual sí, reformulado o recortado engañoso no', () => {
   const d = ['Paso F1: quiero que los clientes frecuentes tengan un descuento.\nCero vale, y no hay más decisiones', '5%', 'dale']
@@ -36,6 +36,18 @@ test('fueraDelPlan: archivo, carpeta y patrón; la bitácora siempre vale', () =
   expect(fueraDelPlan(['a.py', 'tests/*.py'], r(['aa.py', 'tests/x/y.py', 'b.py', 'b.py']))).toEqual([{ rama: 'f1', archivos: ['aa.py', 'tests/x/y.py', 'b.py'] }])
   expect(controlDeArchivos(['a.py'], [], [])).toMatch(/No hay commits nuevos/)
   expect(controlDeArchivos(['a.py'], r(['a.py']), [])).toMatch(/todos los archivos estaban en el plan/)
+})
+
+test('en el Doc, contar cómo es hoy no cambia la decisión; una excepción sí', () => {
+  const carga = 'La carga manual guarda los renglones marcados en la planilla'
+  const doc = 'Garantiza las reglas que hoy no existen: el alta de un pedido es una sola operación (hoy un error a mitad no deshace nada); ' +
+    carga + ' (hoy usa total() y guarda uno solo sin fecha ni precio).\n**No tocar:** el cálculo de fletes por zona.\n' +
+    'El vendedor edita sus pedidos (hoy no puede, salvo los de su zona).\nEl chofer ve los remitos del día (nunca los precios).\nEl supervisor borra los turnos viejos (hoy no se puede y sigue así).'
+  const motivo = (cita: string, fuente: 'doc' | 'dani' = 'doc') => citasFalsas([{ decision: 'x', cita, fuente }], [doc], doc)[0]?.motivo
+  for (const c of [carga, carga + ' (hoy usa total() y guarda uno solo sin fecha ni precio).', 'el alta de un pedido es una sola operación']) expect([c, motivo(c)]).toEqual([c, undefined])
+  for (const c of ['el cálculo de fletes por zona', 'El vendedor edita sus pedidos', 'El chofer ve los remitos del día', 'El supervisor borra los turnos viejos']) expect([c, motivo(c)]).toEqual([c, expect.stringMatching(/le falta parte/)])
+  // en lo que escribió Dani no se descuenta nada
+  expect(motivo(carga, 'dani')).toMatch(/le falta parte/)
 })
 
 test('citaEnganosa: una pregunta o una frase recortada no es una decisión', () => {

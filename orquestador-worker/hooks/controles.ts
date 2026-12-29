@@ -44,19 +44,30 @@ export function citaVerificada(cita: string, dichos: readonly string[]): boolean
 
 const NEGACION = /(?:^| )(?:no|ni|nunca|jamas|tampoco|sin|nadie|ningun|ninguna|excepto|salvo|menos)(?= |$)/
 
+// En el Doc, «(hoy usa total() y guarda uno solo sin fecha)» y «las reglas que hoy no existen:» cuentan cómo es
+// ahora. Si además traen una excepción o dicen que algo se mantiene, no son solo eso y quedan.
+const COMO_ES_HOY = /\(hoy\b(?:[^()]|\([^()]*\))*\)|\bque hoy no (?:existen?|estan?|están?|hay)\s*(?=:)/gi
+const CONDICION = /\b(?:salvo|excepto|menos|pero|sigue|siguen|queda|quedan|debe|deben|solo si)\b/i
+const sinComoEsHoy = (frase: string) => frase.replace(COMO_ES_HOY, t => (CONDICION.test(t) ? t : ' '))
+
 /**
  * Por qué una cita que existe no alcanza como decisión: es una pregunta de Dani, o le recortaron la
- * negación o la excepción de la frase. undefined si en algún lado la dijo limpia.
+ * negación o la excepción de la frase. undefined si en algún lado la dijo limpia. Con `esDoc`, la descripción
+ * de cómo es hoy no cuenta como parte recortada.
  */
-export function citaEnganosa(cita: string, dichos: readonly string[]): string | undefined {
+export function citaEnganosa(cita: string, dichos: readonly string[], esDoc = false): string | undefined {
   const c = normalizar(sinMarca(cita))
   if (/…|\.{3}/.test(cita)) return 'está recortada con «…»: una decisión se cita con la frase completa'
   let motivo: string | undefined
   for (const d of dichos) {
     for (const frase of d.split(/(?<=[?!;])|(?<=\.)\s|\n/)) {
-      const f = normalizar(frase)
-      const i = (' ' + f + ' ').indexOf(' ' + c + ' ')
-      if (i < 0) continue
+      const donde = (t: string) => (' ' + t + ' ').indexOf(' ' + c + ' ')
+      let f = normalizar(frase)
+      if (donde(f) < 0) continue
+      // Si la cita incluye esa descripción, se compara con la frase entera
+      const limpia = esDoc ? normalizar(sinComoEsHoy(frase)) : f
+      if (donde(limpia) >= 0) f = limpia
+      const i = donde(f)
       const resto = ' ' + f.slice(0, i) + ' ' + f.slice(i + c.length)
       if (frase.trim().endsWith('?')) motivo ??= 'es una pregunta de Dani, no una decisión: «' + frase.trim() + '»'
       else if (NEGACION.test(resto)) motivo ??= 'le falta parte de la frase, que la cambia: «' + frase.trim() + '»'
@@ -79,7 +90,7 @@ export function citasFalsas(decisiones: readonly Decision[], dichos: readonly st
   return decisiones.flatMap(d => {
     const donde = d.fuente === 'doc' ? docs : dichos
     const motivo = citaVerificada(d.cita ?? '', donde)
-      ? citaEnganosa(d.cita, donde)
+      ? citaEnganosa(d.cita, donde, d.fuente === 'doc')
       : d.fuente === 'doc' ? 'no está en el Doc (sin contar lo firmado por vos)' : 'no está en lo que Dani escribió o eligió'
     return motivo ? [{ decision: d, motivo }] : []
   })
