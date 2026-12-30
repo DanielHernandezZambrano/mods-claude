@@ -86,6 +86,7 @@ export function mensajeInvalido(rol: RolCanal, m: Mensaje): string | undefined {
 /** La primera línea es lo único que se ve en la otra terminal sin expandir. */
 export function armarMensaje(rol: RolCanal, m: Mensaje, planId?: string, control?: string, esAgregado = false): string {
   const partes = ['[' + rol + ' → ' + otroRol(rol) + '] ' + m.tipo.toUpperCase() + (esAgregado ? ' DEL AGREGADO' : '') + ' · ' + m.paso.trim()]
+  if (m.tipo === 'respuesta' && m.palabras_de_dani?.trim()) partes.push('Lo que contestó Dani en la terminal del orquestador, textual (el mod comprobó que lo escribió o lo eligió él):\n«' + m.palabras_de_dani.trim() + '»')
   if (m.tipo === 'pedido' || m.tipo === 'agregado') partes.push('Lo que pidió Dani, textual:\n«' + m.palabras_de_dani!.trim() + '»')
   if (control) partes.push(control)
   partes.push(m.texto.trim())
@@ -179,21 +180,40 @@ const VERBO_REMOTO = new RegExp(
   ].join('|') + ')',
 )
 
+// Un script de Python o SQL no es shell: ahí «>» compara. Se mira si escribe en la base, en el disco o corre comandos
+const INTERPRETE = /\b(?:python[\d.]*|psql)\b/
+const SCRIPT_ESCRIBE = new RegExp([
+  String.raw`\b(?:insert\s+into|delete\s+from|merge\s+into|truncate\s+(?:table\s+)?[\w".]+\s*(?:;|["']|,|cascade|restart)|(?:drop|alter|create)\s+(?:or\s+replace\s+|temp\w*\s+|unique\s+|materialized\s+)*(?:table|index|view|schema|database|role|user|sequence|type|function|procedure|trigger|extension|policy)\b|(?:grant|revoke)\s+[\w, ]+\s+(?:on|to|from)\b|update\s+[\w".{}$]+\s+(?:as\s+\w+\s+|\w+\s+)?set\b|copy\s+[\w".]+[^;]*\bfrom\b)`,
+  String.raw`\b(?:read_only|default_transaction_read_only)\s*=\s*(?:off|false)\b`,
+  String.raw`\b(?:subprocess|shutil)\b|\bos\.(?:system|popen|exec\w*|spawn\w*|kill|remove|unlink|rename|replace|rmdir|mkdir|makedirs|chmod|chown|truncate)\b`,
+  String.raw`(?<!std(?:out|err))\.(?:write|writelines|write_text|write_bytes|unlink|rmdir|mkdir|touch|rename|commit)\s*\(`,
+  String.raw`\bopen\([^)\n]*,\s*(?:mode\s*=\s*)?["'][rbt]*[wax+]`,
+  String.raw`\b(?:requests|httpx|session|client)\.(?:post|put|patch|delete)\s*\(`,
+].join('|'), 'i')
+
+type Remoto = { texto: string; script?: boolean }
+
 /** Lo que `ssh` corre del otro lado: lo que va entre comillas o en un heredoc; sin comillas, hasta el fin del comando. */
-function remotos(comando: string): string[] {
-  const salida: string[] = []
+function remotos(comando: string): Remoto[] {
+  const salida: Remoto[] = []
   for (const m of comando.matchAll(new RegExp(INICIO + String.raw`ssh\s+`, 'g'))) {
     const resto = comando.slice(m.index! + m[0].length)
     const linea = /^(?:"(?:[^"\\]|\\.)*"|'[^']*'|[^;&|\n"'])*/.exec(resto)![0]
-    if (/<<-?\s*['"]?\w/.test(linea)) salida.push(resto.slice(resto.indexOf('\n') + 1))
+    const marca = /<<-?\s*(['"]?)(\w+)\1/.exec(resto.split('\n', 1)[0]!)
+    if (marca) {
+      // El heredoc termina en su marca: lo que sigue corre en esta máquina
+      const cuerpo = resto.slice(resto.indexOf('\n') + 1)
+      const fin = new RegExp('^[ \\t]*' + marca[2] + '[ \\t]*$', 'm').exec(cuerpo)
+      salida.push({ texto: fin ? cuerpo.slice(0, fin.index) : cuerpo, script: INTERPRETE.test(resto.slice(0, marca.index)) })
+    }
     const comillas = [...linea.matchAll(/"((?:[^"\\]|\\.)*)"|'([^']*)'/g)].map(q => q[1] ?? q[2] ?? '')
-    if (comillas.length) salida.push(...comillas)
+    if (comillas.length) salida.push(...comillas.map(texto => ({ texto })))
     else {
       // host = primera palabra que no es opción (ni el valor de una)
       const t = linea.trim().split(/\s+/)
       let i = 0
       while (i < t.length && t[i]!.startsWith('-')) i += /^-[bcDEeFIiJLlmOopQRSWw]$/.test(t[i]!) ? 2 : 1
-      salida.push(t.slice(i + 1).join(' '))
+      salida.push({ texto: t.slice(i + 1).join(' ') })
     }
   }
   return salida
@@ -205,7 +225,9 @@ function remotos(comando: string): string[] {
  */
 export function tocaServidor(comando: string): boolean {
   for (const r of remotos(comando)) {
-    const limpio = r.replace(/\d?>>?\s*(?:\/dev\/null|&\d)/g, '')
+    if ((r.script || INTERPRETE.test(r.texto)) && SCRIPT_ESCRIBE.test(r.texto)) return true
+    if (r.script) continue
+    const limpio = r.texto.replace(/\d?>>?\s*(?:\/dev\/null|&\d)/g, '')
     if (VERBO_REMOTO.test(limpio) || />/.test(limpio.replace(/"[^"]*"|'[^']*'/g, ''))) return true
   }
   const plano = comando.replace(/<<-?\s*(['"]?)(\w+)\1[^\n]*\n[\s\S]*?\n[ \t]*\2[ \t]*(?=\n|$)/g, '')

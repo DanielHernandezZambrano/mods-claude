@@ -65,10 +65,11 @@ test('sin plan, los temporales son libres aunque la ruta venga en una variable',
 test('esCierre: cuando Dani se va, no cuando habla de cerrar otra cosa', () => {
   for (const c of [
     'cerra sesion, ya me voy', 'commitea y cerra por hoy', 'claro, y que cierre bitacora el tambien', 'cieerren todo', 'Cerrá', 'dale, cierren.', 'me voy', 'me voy a dormir',
-    'hasta mañana', 'lo dejamos por hoy', 'mañana seguimos',
+    'hasta mañana', 'cuando el CI de verde, cerra todo de verdad', 'listo, cerramos por hoy', 'lo dejamos por hoy', 'mañana seguimos',
   ]) expect([c, esCierre(c)]).toEqual([c, true])
   for (const c of [
     'cerrá el modal al guardar', 'el botón de cerrar sesión no anda', 'me voy a fijar', 'me voy a estar ejercitando, avancen', 'cerrar_fase falló', 'seguí con lo de mañana', 'la fase cierra con un commit', '',
+    'Cada uno su foto, bien el cierre. Igual valida todo por DB', 'anduvo el cierre', 'mirá los remitos sin cierre',
   ]) expect([c, esCierre(c)]).toEqual([c, false])
   // por el canal, solo con la marca
   expect(esCierre('[orquestador → worker] RESPUESTA · F1\nCIERRE DE SESIÓN: Dani se va.', true)).toBe(true)

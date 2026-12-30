@@ -118,7 +118,7 @@ export function bloqueo(rol: Rol, e: Llamada, root: string, cwd: string, copias:
   if (e.tool === 'Bash') {
     const comando = String(e.command ?? '')
     if (tocaServidor(comando)) {
-      return 'orquestador-worker: en los servidores solo se lee. Los comandos que cambian algo los corre Dani: ' + (rol === 'orquestador' ? 'dáselos de a uno y esperá la salida.' : 'mandáselos al orquestador en tu informe, en orden y con cómo verificar cada uno.')
+      return 'orquestador-worker: en los servidores solo se lee. Los comandos que cambian algo los corre Dani: ' + (rol === 'orquestador' ? 'dáselos de a uno y esperá la salida.' : 'mandáselos al orquestador en tu informe, en orden y con cómo verificar cada uno.') + ' Si el tuyo solo leía, el mod se equivocó: no lo repitas de otra forma ni se lo pases a la otra sesión. Decíselo a Dani y preguntale si lo corre él.'
     }
     if (rol === 'orquestador' && gitQueEscribe(comando)) {
       return 'orquestador-worker: el orquestador no cambia ramas, índice ni historia (git solo para leer: log, diff, show, status, fetch). Eso lo hace el worker.'
@@ -136,7 +136,7 @@ export function bloqueo(rol: Rol, e: Llamada, root: string, cwd: string, copias:
       if (d.exacta || enCopias ? !edicionPermitida(rol, d.ruta, root, copias) : false) {
         const cual = d.texto + (d.texto === d.ruta ? '' : ' → ' + d.ruta)
         return rol === 'orquestador'
-          ? 'orquestador-worker: el orquestador solo escribe en ' + carpeta + ' (este comando escribe ' + cual + ').'
+          ? 'orquestador-worker: esto lo hace el worker. Pasáselo con ' + ENVIAR + '; no lo acomodes a otra carpeta. El orquestador solo escribe en ' + carpeta + ', y ahí van las copias de los Docs (este comando escribe ' + cual + ').'
           : 'orquestador-worker: el worker no escribe en ' + carpeta + ' (este comando escribe ' + cual + ').'
       }
     }
@@ -394,11 +394,12 @@ async function enviar($: EngineInterface, s: Estado, m: Mensaje): Promise<{ deny
   const rol = s.rol!
   const invalido = mensajeInvalido(rol, m)
   if (invalido) return { deny: 'orquestador-worker: ' + invalido }
-  const conCita = m.tipo === 'pedido' || m.tipo === 'agregado'
+  // En una respuesta es opcional, pero si viene también se comprueba: el worker la toma como el OK de Dani
+  const conCita = m.tipo === 'pedido' || m.tipo === 'agregado' || (m.tipo === 'respuesta' && !!m.palabras_de_dani?.trim())
   if (conCita) {
     const dichos = await leerDichos($, s.root)
     if (!citaVerificada(m.palabras_de_dani!, dichos)) {
-      await anotar($, s, { tipo: 'rechazo', paso: m.paso.trim(), resumen: 'el ' + m.tipo + ' no citaba lo que escribiste: «' + resumir(m.palabras_de_dani!) + '»' })
+      await anotar($, s, { tipo: 'rechazo', paso: m.paso.trim(), resumen: (m.tipo === 'respuesta' ? 'la ' : 'el ') + m.tipo + ' no citaba lo que escribiste: «' + resumir(m.palabras_de_dani!) + '»' })
       return { deny: 'orquestador-worker: eso no es lo que escribió Dani. palabras_de_dani va copiado textual, sin agregados tuyos.\n' + ultimosDichos(dichos) }
     }
   }
@@ -538,7 +539,7 @@ const HERRAMIENTAS = [
         tipo: { type: 'string', enum: [...TIPOS.orquestador, ...TIPOS.worker] },
         paso: { type: 'string', description: 'ID del paso, como F3.1a' },
         texto: { type: 'string', description: 'El mensaje completo. La otra sesión no ve tu conversación' },
-        palabras_de_dani: { type: 'string', description: 'Obligatorio en un pedido o un agregado: lo que pidió Dani, copiado textual, sin traducir, resumir ni agregar nada. El mod lo compara con lo que escribió; para saltear una parte, «…»' },
+        palabras_de_dani: { type: 'string', description: 'Obligatorio en un pedido o un agregado, y en una respuesta que lleva el OK de Dani: lo que escribió, copiado textual, sin traducir, resumir ni agregar nada. El mod lo compara con lo que escribió; para saltear una parte, «…»' },
         archivos: { type: 'array', items: { type: 'string' }, description: 'Obligatorio en un plan: rutas desde la raíz del repo que se van a crear, cambiar o borrar. Vale una carpeta terminada en / o un patrón con *, pero solo lo que de verdad vas a tocar. Al mandar el informe, el mod marca lo que quedó afuera. Opcional en una correccion de un paso que ya aprobaste: los archivos exactos que el worker puede editar para corregirlo, sin mandar otro plan' },
         puntos: { type: 'array', items: { type: 'string' }, description: 'Obligatorio en una correccion: nombre corto de cada cosa que corregís. Si es la misma que ya pediste, exactamente el mismo nombre: el mod cuenta hasta 3 por punto' },
       },

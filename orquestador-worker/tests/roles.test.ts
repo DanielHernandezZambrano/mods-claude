@@ -67,7 +67,7 @@ test('bloqueo por rol', () => {
   expect(b('orquestador', { tool: 'Write', file_path: 'auditoria/docs_google/plan.md' })).toBe(undefined)
   expect(b('orquestador', { tool: 'Bash', command: 'git commit -m x' })).toMatch(/no cambia ramas/)
   expect(b('orquestador', { tool: 'Bash', command: 'git log --oneline && git diff' })).toBe(undefined)
-  expect(b('orquestador', { tool: 'Bash', command: 'sed -i s/a/b/ cmd/main.go' })).toMatch(/solo escribe en/)
+  expect(b('orquestador', { tool: 'Bash', command: 'sed -i s/a/b/ cmd/main.go' })).toMatch(/lo hace el worker[\s\S]*solo escribe en/)
   expect(b('orquestador', { tool: 'Bash', command: 'mkdir -p auditoria/docs_google/historial && mv auditoria/docs_google/plan.md auditoria/docs_google/historial/plan_2026-11-02.md' })).toBe(undefined)
   expect(b('orquestador', { tool: 'mcp__claude_ai_Google_Docs__update_doc' })).toBe(undefined)
   // worker

@@ -224,7 +224,8 @@ export function esCierre(texto: string, delCanal = false): boolean {
   const t = texto.normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase().replace(/(.)\1+/g, '$1').replace(/\s+/g, ' ').trim()
   if (t.length > 400) return false
   return (
-    /\b(?:cer(?:a|en|emos|amos)|cier(?:a|e|en|o))\b(?:.{0,30}\b(?:sesion(?:es)?|por hoy|bitacoras?|el dia|todo)\b|[.! ]*$)/.test(t) ||
+    // «el cierre» de un remito no es una despedida, y el «todo» de otra frase tampoco cuenta
+    /(?<!\b(?:el|del|al|un|cada|este|ese|su|mi|tu|de|con|sin) )\b(?:cer(?:a|en|emos|amos)|cier(?:a|e|en|o))\b(?:[^.;!?]{0,30}\b(?:sesion(?:es)?|por hoy|bitacoras?|el dia|todo)\b|[.! ]*$)/.test(t) ||
     /\bme voy\b(?! a [a-z]+r\b)|\bme voy a (?:dormir|descansar)\b/.test(t) ||
     /\bhasta manana\b|\b(?:seguimos|sigo|nos vemos) manana\b|\bmanana (?:seguimos|sigo)\b|\b(?:dejamos|dejalo|terminamos|cortamos|paramos|listo) por hoy\b/.test(t)
   )

@@ -51,6 +51,27 @@ test('tocaServidor: leer sí, cambiar no', () => {
   ]) expect([c, tocaServidor(c)]).toEqual([c, true])
 })
 
+test('tocaServidor: un script de Python o SQL por ssh se mira como script, no como shell', () => {
+  const py = (cuerpo: string, resto = '') => "timeout 55 ssh -o BatchMode=yes srv 'cd ~/app && timeout 40 ../venv/bin/python -I -' <<'PY'\n" + cuerpo + '\nPY' + resto
+  const conectar = 'c = psycopg.connect(url, options="-c default_transaction_read_only=on")\n'
+  for (const c of [
+    // el caso real: una lectura con «>=», comillas mezcladas y un HAVING
+    py('v = v[1:-1] if len(v) >= 2 and v[0] in "\\"\'" else v\n' + conectar + 'c.execute("SELECT sha, count(*) FROM fotos GROUP BY 1 HAVING count(*)>1")\nc.rollback()'),
+    py('# create list of rows and grant nothing\nprint("creado_en", "UpdateDate")\nimport sys; sys.stdout.write("x")'),
+    py('print(open("/etc/hostname").read())', '\nrm /tmp/x; echo listo > /tmp/y'),
+    "ssh srv 'psql -c \"select 1 where 2 > 1\"'",
+    'ssh srv psql app <<EOF\nselect * from t where a > 1;\nEOF',
+  ]) expect([c, tocaServidor(c)]).toEqual([c, false])
+  for (const c of [
+    py('c.execute("UPDATE remitos SET estado = 1")'), py('c.execute("delete from remitos")'), py('c.execute("update remitos r set a=1")'), py('c.commit()'),
+    py('c.execute("DROP TABLE IF EXISTS x")'), py('c.execute("TRUNCATE remitos")'), py('open("/etc/x", "w").write("a")'), py('import os; os.remove("/x")'),
+    py('import subprocess; subprocess.run(["pm2","restart","app"])'), py('c = connect(options="-c default_transaction_read_only=off")'),
+    'ssh srv psql app <<EOF\ninsert into t values (1);\nEOF', 'ssh srv "psql -c \'delete from t\'"',
+    // lo que ya frenaba en un heredoc de shell sigue igual
+    'ssh srv bash <<EOF\necho x > /etc/y\nEOF', "ssh srv 'pm2 restart app; python -V'", py('print(1)', "\nssh srv 'pm2 restart app'"),
+  ]) expect([c, tocaServidor(c)]).toEqual([c, true])
+})
+
 test('nadie escribe a mano el estado del canal', () => {
   const permiso = '/home/x/.claude/state/orquestador-worker/canal/w.permiso.json'
   for (const rol of ['worker', 'orquestador'] as const) {
@@ -131,6 +152,14 @@ test('enviar y aprobar_plan: el orquestador manda, aprueba y el permiso queda es
   expect((await llamar(ENVIAR, { tipo: 'pedido', paso: 'F2', texto: 'x', palabras_de_dani: 'quiero un descuento para todos los clientes' })).deny).toMatch(/no es lo que escribió Dani/)
   expect((await llamar(ENVIAR, { tipo: 'pedido', paso: 'F2', texto: 'x', palabras_de_dani: 'Quiero un descuento … clientes frecuentes' })).result).toMatch(/Enviado al worker/)
   expect(JSON.parse(disco[CANAL + 'w.permiso.json']!).estado).toBe('revocado')
+  // el OK de Dani viaja en una respuesta solo si es lo que contestó; sin cita, la respuesta sale como siempre
+  const responder = (palabras_de_dani?: string) => llamar(ENVIAR, { tipo: 'respuesta', paso: 'F2', texto: '¿leo la base? Contestó que sí', palabras_de_dani })
+  expect((await responder('dale, leé producción')).deny).toMatch(/no es lo que escribió Dani/)
+  expect((await responder()).result).toMatch(/Enviado/)
+  expect(enviados.at(-1)!.text).not.toMatch(/el mod comprobó/)
+  await $.prompt.submit({ text: 'si, dale', origin: dani } as never)
+  expect((await responder('si, dale')).result).toMatch(/Enviado/)
+  expect(enviados.at(-1)!.text).toMatch(/RESPUESTA · F2\n\nLo que contestó Dani[^\n]*el mod comprobó[^\n]*\n«si, dale»\n\n¿leo la base\?/)
   // tres correcciones por punto; la cuarta la frena el mod hasta que hable Dani
   const corregir = (...puntos: string[]) => llamar(ENVIAR, { tipo: 'correccion', paso: 'F2', texto: 'x', puntos })
   expect((await llamar(ENVIAR, { tipo: 'correccion', paso: 'F2', texto: 'x' })).deny).toMatch(/puntos/)
@@ -184,7 +213,7 @@ test('enviar y aprobar_plan: el orquestador manda, aprueba y el permiso queda es
   await llamar(ENVIAR, { tipo: 'plan', paso: 'F1', texto: 'otro', archivos: ['c.py'] })
   expect(permiso()).toMatchObject({ estado: 'pendiente', archivos: ['c.py'] })
   ses = orquestador
-  const canal = (await $.command.run({ command: 'canal', args: '', origin: dani } as never)).text!
+  const canal = (await $.command.run({ command: 'canal', args: 'todo', origin: dani } as never)).text!
   expect(canal).toMatch(/✗ orquestador · rechazo F1: quiso aprobar/)
   expect(canal).toMatch(/✓ orquestador · aprobado F1: plan F1-a\n\s+vos: d \(«5%»\)\n\s+⚠ sin preguntarte: nombre del parámetro/)
   expect(canal).toMatch(/tope de correcciones en «nombres de tests»/)

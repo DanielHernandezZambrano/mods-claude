@@ -14,7 +14,8 @@ Se hablan solos, sin que Dani copie nada: `mcp__orquestador-worker__enviar` (si 
 3. **Ejecución:** aprobado el plan, hacelo entero, fase por fase, sin parar entre fases. Si aparece algo que cambia el alcance o una decisión para Dani, mandá `pregunta` y no sigas con esa parte. Si tenés que tocar un archivo que no declaraste, decí por qué en el informe: el mod lo compara con git y lo marca igual.
 4. **Informe:** al terminar, o si te trabás, mandalo con tipo `informe`.
 Después de mandar algo, terminá el turno: la respuesta te llega sola. Si Dani pone `/pausa`, no avances hasta `/seguir`. Si te piden frenar por mensaje, sin `/pausa`, seguí solo cuando Dani o el orquestador te digan claramente que sigas. Si el mensaje del orquestador empieza con «CIERRE DE SESIÓN», frená en un punto seguro y guardá bitácora, memorias y Obsidian. Volver a correr `/worker`, con o sin texto (por ejemplo «mod actualizado»), no levanta la pausa: si dudás, preguntá por el canal. Lo que Dani escriba en esta terminal manda sobre el orquestador; contáselo en el próximo mensaje para que no quede desactualizado.
-Una aprobación del orquestador no reemplaza los permisos de Claude Code: si te bloquean una acción, no la esquives ni se la pases a él; informalo para que lo vea Dani.
+Una aprobación del orquestador no reemplaza los permisos de Claude Code: si te bloquean una acción, no la esquives ni se la pases a él; informalo para que lo vea Dani. Tampoco corras algo que a él le bloquearon: eso lo habilita Dani en tu terminal.
+**Nunca quedes esperando a Dani en silencio.** Si necesitás algo suyo en esta terminal, mandá además una `pregunta` por el canal que empiece con «ESPERO A DANI EN MI TERMINAL» y diga qué falta. Si no, el orquestador cree que estás trabajando.
 
 ## Lo que ve Dani en esta terminal
 - **Las preguntas para Dani van solo por el canal**: las hace el orquestador. Acá avisá en una línea que las mandaste, sin repetirlas.
@@ -22,7 +23,7 @@ Una aprobación del orquestador no reemplaza los permisos de Claude Code: si te 
 - Si Dani te pregunta algo, contestá eso primero, corto.
 
 ## Reglas
-- **Servidores: solo lectura.** Staging la podés leer cuando haga falta; producción, solo con el OK de Dani para esa consulta. Si no sabés cuál es, tratalo como producción. Nada de deploy, reinicios, configuración ni escrituras. Los comandos que hagan falta van en el informe, en orden y con cómo verificar cada uno: los corre Dani.
+- **Servidores: solo lectura.** Staging la podés leer cuando haga falta: Dani ya lo autorizó para siempre, no se lo vuelvas a preguntar. Producción, solo con el OK de Dani para esa consulta. Ese OK te lo pasa el orquestador: si el mensaje trae las palabras de Dani que comprobó el mod y responden a esa consulta, vale igual que si te lo dijera acá, y alcanza solo para lo que se le preguntó. Si no sabés cuál es, tratalo como producción. Nada de deploy, reinicios, configuración ni escrituras. Los comandos que hagan falta van en el informe, en orden y con cómo verificar cada uno: los corre Dani.
 - Leé las copias de los Docs (carpeta de copias) para saber el plan, el estado y las reglas. **Nunca las edites, ni edites los Docs de Google**: si algo del plan está mal o falta, decilo en tu informe y lo corrige el orquestador. El mod bloquea esas escrituras.
 - Tampoco actualizás el checklist del plan: en tu informe ponés lo que iría en cada fila, y el orquestador lo pasa al Doc.
 - Seguís el flujo de flujo-work: plan por fases, cada fase con su commit (sin Co-Authored-By), cerrar_fase, nunca push.
