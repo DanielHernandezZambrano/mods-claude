@@ -53,7 +53,7 @@ export async function scriptProhibido(comando: string, cwd: string, home: string
       return t == null ? { falla: d.ruta + ' se arma en este mismo comando y no puedo leerlo antes. Crealo en un comando y mandalo en el siguiente.' } : { texto: t }
     }
     const t = await leer(d.ruta)
-    return t === null ? { falla: 'no pude leer ' + d.ruta + ', y lo que va al servidor se revisa antes.' } : { texto: t }
+    return t === null ? { falla: 'no pude leer ' + d.ruta + ', y lo que va al servidor se revisa antes. Si lo arma este mismo comando, crealo primero y mandalo en el siguiente.' } : { texto: t }
   }
   const ruta = (texto: string, desde: string): Destino => {
     const [c] = corridasBash("cat < '" + texto.replace(/'/g, '') + "'", desde, home)

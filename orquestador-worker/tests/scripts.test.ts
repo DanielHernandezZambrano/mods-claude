@@ -38,7 +38,7 @@ test('un script que cambia algo en el servidor no pasa, y dice qué', async () =
 
 test('lo que no se puede leer antes no pasa, y dice cómo seguir', async () => {
   for (const [c, motivo] of [
-    ["ssh srv 'bash -s' < no_esta.sh", /no pude leer \/r\/no_esta\.sh/], ["ssh srv 'bash -s' < $X/a.sh", /ruta completa/], ['python3 armar.py | ssh srv bash', /Guardalo en un archivo/],
+    ["ssh srv 'bash -s' < no_esta.sh", /no pude leer \/r\/no_esta\.sh[\s\S]*crealo primero/], ["ssh srv 'bash -s' < $X/a.sh", /ruta completa/], ['python3 armar.py | ssh srv bash', /Guardalo en un archivo/],
     ["sed -i s/a/b/ leer.sh; ssh srv 'bash -s' < leer.sh", /en el siguiente/], ["python3 armar.py > a.sh && ssh srv 'bash -s' < a.sh", /en el siguiente/],
   ] as const) expect([c, (await revisar(c)) ?? '']).toEqual([c, expect.stringMatching(motivo)])
 })
