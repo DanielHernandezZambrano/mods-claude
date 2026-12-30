@@ -21,7 +21,10 @@ test('plan, memorias y bitácora siempre editables', () => {
   // un sesiones/ dentro del código no es la bitácora
   expect(isEditAllowed(repo + '/app/sesiones/modelo.py', repo)).toBe(false)
   // fuera de un repo, sesiones/ no habilita nada
-  expect(isEditAllowed('/tmp/sesiones/x.md', '')).toBe(false)
+  expect(isEditAllowed('/opt/sesiones/x.md', '')).toBe(false)
+  // un temporal es libre, por Write igual que por Bash; con «..» no se escapa
+  expect(isEditAllowed('/tmp/copia/tests/test_sonda.py', '/tmp/copia')).toBe(true)
+  expect(isEditAllowed('/tmp/../home/dani-h/work/app/x.py', '')).toBe(false)
 })
 
 test('escriturasBash encuentra los archivos que un comando escribe', () => {

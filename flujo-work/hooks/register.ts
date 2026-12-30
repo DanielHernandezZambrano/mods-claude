@@ -50,6 +50,8 @@ export function adviceFor(pct: number, s: State, idleMin: number): string | unde
 
 /** `root` es la raíz del repo del archivo: solo su sesiones/ es bitácora, no un app/sesiones/ del código. */
 export function isEditAllowed(path: string, root: string): boolean {
+  // Los temporales son libres también sin plan, igual que por Bash
+  if (path.startsWith('/tmp/')) return !/\/\.\.(?:\/|$)/.test(path)
   if (path.startsWith(VAULT + '/')) return !/\/(?:\.\.|Credenciales)(?:\/|$)/i.test(path)
   return CLAUDE_DIR.test(path) || (root !== '' && path.startsWith(root.replace(/\/$/, '') + '/sesiones/'))
 }
