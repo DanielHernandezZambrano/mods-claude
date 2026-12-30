@@ -256,8 +256,44 @@ test('enviar y aprobar_plan: el orquestador manda, aprueba y el permiso queda es
   expect(enviados.at(-1)!.text).toMatch(/FUERA DEL PLAN en f1: a\.py, b\.py/)
   expect(permiso()).toMatchObject({ estado: 'pendiente', paso: 'F3', archivos: ['z.py'] })
   expect(permiso().correccion).toBe(undefined)
-  // si ese paso es el que tiene aprobado, se suman a su lista
+  // un agregado a una corrección abierta no frena ni esa corrección ni el plan aprobado de otro paso
   ses = orquestador
+  const abierta = { ...PLAN, estado: 'aprobado', paso: 'F3', plan: 'F3-a', correccion }
+  disco[CANAL + 'w.permiso.json'] = JSON.stringify(abierta)
+  expect((await agregar('F9')).deny).toMatch(/corrección abierta/)
+  llega = false
+  expect((await agregar('F1')).deny).toMatch(/no llegó/)
+  expect(permiso()).toEqual(abierta)
+  llega = true
+  expect((await agregar('F1')).result).toMatch(/Enviado al worker/)
+  expect(permiso()).toEqual({ ...abierta, agregado: { plan: '', archivos: [], correccion: true } })
+  ses = 'w'
+  await llamar(ENVIAR, { tipo: 'plan', paso: 'F1', texto: 'lo nuevo', archivos: ['n.py'] })
+  expect(enviados.at(-1)!.text).toMatch(/PLAN DEL AGREGADO · F1/)
+  expect(permiso()).toMatchObject({ ...abierta, agregado: { archivos: ['n.py'], correccion: true } })
+  await llamar(ENVIAR, { tipo: 'informe', paso: 'F1', texto: 'lo primero' })
+  expect(permiso().correccion).toEqual(correccion)
+  ses = orquestador
+  const conPlan = permiso()
+  llega = false
+  expect((await aprobar(conPlan.agregado.plan)).deny).toMatch(/quedó sin efecto/)
+  expect(permiso()).toEqual(conPlan)
+  llega = true
+  expect((await aprobar(conPlan.agregado.plan)).result).toMatch(/aprobado/)
+  expect(permiso()).toEqual({ ...abierta, correccion: { ...correccion, archivos: ['t.py', 'n.py'] } })
+  ses = 'w'
+  await llamar(ENVIAR, { tipo: 'informe', paso: 'F1', texto: 'todo' })
+  expect(permiso()).toEqual({ ...PLAN, estado: 'aprobado', paso: 'F3', plan: 'F3-a' })
+  // también si lo demás está frenado por un pedido nuevo
+  ses = orquestador
+  disco[CANAL + 'w.permiso.json'] = JSON.stringify({ ...antes, correccion })
+  await agregar('F1')
+  ses = 'w'
+  await llamar(ENVIAR, { tipo: 'plan', paso: 'F1', texto: 'lo nuevo', archivos: ['n.py'] })
+  ses = orquestador
+  expect((await aprobar(permiso().agregado.plan)).result).toMatch(/aprobado/)
+  expect(permiso()).toEqual({ ...antes, correccion: { ...correccion, archivos: ['t.py', 'n.py'] } })
+  // si ese paso es el que tiene aprobado, se suman a su lista
   disco[CANAL + 'w.permiso.json'] = JSON.stringify({ ...PLAN, estado: 'aprobado' })
   await llamar(ENVIAR, { tipo: 'correccion', paso: 'F1', texto: 'x', puntos: ['otro'], archivos: ['t.py'] })
   expect(permiso()).toEqual({ ...PLAN, estado: 'aprobado', archivos: ['a.py', 't.py'] })

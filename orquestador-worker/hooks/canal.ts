@@ -20,7 +20,8 @@ export type Permiso = {
   archivos?: string[]
   ramas?: Record<string, string>
   /** Algo que se sumó con el plan ya aprobado. `plan` vacío: el worker todavía no mandó el suyo */
-  agregado?: { plan: string; archivos: string[] }
+  // `correccion`: se suma a la corrección abierta y no al plan aprobado, que puede ser de otro paso
+  agregado?: { plan: string; archivos: string[]; correccion?: true }
   /** Archivos sueltos que habilitó una corrección de un paso ya aprobado, hasta el informe de ese paso */
   correccion?: { paso: string; archivos: string[]; ramas: Record<string, string> }
 }
@@ -106,7 +107,8 @@ export function armarMensaje(rol: RolCanal, m: Mensaje, planId?: string, control
 
 /** Por qué no se puede sumar un agregado, o undefined. */
 export function agregadoInvalido(paso: string, permiso: Permiso | null): string | undefined {
-  if (permiso?.estado !== 'aprobado' || permiso.paso !== paso.trim()) return 'un agregado se suma a un paso con el plan aprobado, y el worker no tiene uno aprobado de ' + paso.trim() + '. Mandalo como pedido.'
+  const conPlan = permiso?.estado === 'aprobado' && permiso.paso === paso.trim()
+  if (!permiso || (!conPlan && permiso.correccion?.paso !== paso.trim())) return 'un agregado se suma a un paso con el plan aprobado o con una corrección abierta, y el worker no tiene nada de eso en ' + paso.trim() + '. Mandalo como pedido.'
   if (permiso.agregado?.plan) return 'el worker ya mandó el plan de otro agregado (' + permiso.agregado.plan + '): aprobalo o corregilo antes de sumar el siguiente.'
   return undefined
 }
@@ -151,8 +153,8 @@ export function aprobacionInvalida(a: Aprobacion, permiso: Permiso | null): stri
   if (a.decisiones_de_dani.some(d => !d?.decision?.trim() || !d?.cita?.trim())) return 'cada decisión lleva decision, cita y fuente.'
   if (a.pendientes_de_dani.length) return 'quedan decisiones de Dani sin tomar: ' + a.pendientes_de_dani.join(' | ') + '. Preguntáselas y aprobá cuando conteste.'
   if (a.archivos_extra !== undefined && !(Array.isArray(a.archivos_extra) && a.archivos_extra.every(x => typeof x === 'string'))) return 'archivos_extra es una lista de rutas.'
+  if (permiso?.agregado?.plan === a.plan_id && a.plan_id) return undefined
   if (!permiso || permiso.estado === 'revocado') return 'el worker no tiene un plan esperando aprobación.'
-  if (permiso.agregado?.plan === a.plan_id && a.plan_id) return undefined
   const ultimo = permiso.agregado?.plan || permiso.plan
   if (permiso.plan !== a.plan_id) return 'ese plan no es el último que mandó el worker (el último es ' + ultimo + '). Revisá ese.'
   if (permiso.estado === 'aprobado') return 'ese plan ya estaba aprobado.'

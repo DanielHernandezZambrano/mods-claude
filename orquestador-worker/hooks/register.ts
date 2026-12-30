@@ -433,9 +433,11 @@ async function enviar($: EngineInterface, s: Estado, m: Mensaje): Promise<{ deny
     // Si ya venía trabajando en este paso, se sigue comparando desde el principio del paso
     const previo = await leerPermiso($, yo)
     // El plan de un agregado no cierra lo que ya estaba aprobado
-    esAgregado = previo?.estado === 'aprobado' && previo.paso === m.paso.trim() && previo.agregado !== undefined
+    const aCorreccion = previo?.agregado?.correccion === true && previo.correccion?.paso === m.paso.trim()
+    esAgregado = aCorreccion || (previo?.estado === 'aprobado' && previo.paso === m.paso.trim() && previo.agregado !== undefined && !previo.agregado.correccion)
     const ramas = (previo?.estado !== 'revocado' && previo?.paso === m.paso.trim() && previo.ramas) || (await ramasDe($, s.root))
-    if (esAgregado) await escribirPermiso($, yo, 'aprobado', previo!.plan, { ...previo, agregado: { plan: planId, archivos: m.archivos! } })
+    if (aCorreccion) await grabarPermiso($, yo, { ...previo!, agregado: { plan: planId, archivos: m.archivos!, correccion: true } })
+    else if (esAgregado) await escribirPermiso($, yo, 'aprobado', previo!.plan, { ...previo, agregado: { plan: planId, archivos: m.archivos! } })
     else await escribirPermiso($, yo, 'pendiente', planId, { paso: m.paso.trim(), archivos: m.archivos!, ramas, ...(previo?.correccion ? { correccion: previo.correccion } : {}) })
   }
   // Un pedido nuevo necesita su propio plan: lo aprobado antes no vale
@@ -450,9 +452,10 @@ async function enviar($: EngineInterface, s: Estado, m: Mensaje): Promise<{ deny
     const permiso = await leerPermiso($, par.sesion)
     const invalida = agregadoInvalido(m.paso, permiso)
     if (invalida) return { deny: 'orquestador-worker: ' + invalida }
-    await escribirPermiso($, par.sesion, 'aprobado', permiso!.plan, { ...permiso, agregado: { plan: '', archivos: [] } })
-    const { estado, plan, at: _at, ...resto } = permiso!
-    deshacer = () => escribirPermiso($, par.sesion, estado, plan, resto)
+    if (permiso!.estado === 'aprobado' && permiso!.paso === paso) await escribirPermiso($, par.sesion, 'aprobado', permiso!.plan, { ...permiso, agregado: { plan: '', archivos: [] } })
+    // Con una corrección abierta, lo demás queda como está: puede ser el plan de otro paso
+    else await grabarPermiso($, par.sesion, { ...permiso!, agregado: { plan: '', archivos: [], correccion: true } })
+    deshacer = () => grabarPermiso($, par.sesion, permiso!)
   }
   if (paraCorregir.length) {
     const antes = await leerPermiso($, par.sesion)
@@ -468,7 +471,8 @@ async function enviar($: EngineInterface, s: Estado, m: Mensaje): Promise<{ deny
     return { deny: 'orquestador-worker: el mensaje no llegó: ' + fallo }
   }
   // Con el informe se termina lo que habilitó la corrección
-  if (corregido) {
+  // salvo que falte el plan de un agregado a esa corrección: ahí se cierra con el informe siguiente
+  if (corregido && !mio!.agregado?.correccion) {
     const { correccion: _c, ...sin } = mio!
     await grabarPermiso($, yo, sin)
   }
@@ -503,7 +507,9 @@ async function aprobar($: EngineInterface, s: Estado, a: Aprobacion & { nota?: s
   const { agregado, ...base } = resto
   const esAgregado = agregado?.plan === a.plan_id
   const extra = [...(esAgregado ? agregado!.archivos : []), ...(a.archivos_extra ?? [])]
-  await escribirPermiso($, par.sesion, 'aprobado', a.plan_id, extra.length ? { ...base, archivos: sumarArchivos(base, extra) } : base)
+  const aCorreccion = esAgregado && agregado!.correccion === true && base.correccion !== undefined
+  if (aCorreccion) await grabarPermiso($, par.sesion, { ...base, estado: antes, plan: planAntes, at: permiso!.at, correccion: { ...base.correccion!, archivos: sumarArchivos(base.correccion!, extra) } })
+  else await escribirPermiso($, par.sesion, 'aprobado', a.plan_id, extra.length ? { ...base, archivos: sumarArchivos(base, extra) } : base)
   const fallo = await mandar($, par.sesion, [
     '[orquestador → worker] ' + (esAgregado ? 'AGREGADO' : 'PLAN') + ' APROBADO · ' + a.plan_id,
     esAgregado
@@ -516,12 +522,12 @@ async function aprobar($: EngineInterface, s: Estado, a: Aprobacion & { nota?: s
     ...(a.nota?.trim() ? [a.nota.trim()] : []),
   ].join('\n\n'))
   if (fallo) {
-    await escribirPermiso($, par.sesion, antes, planAntes, resto)
+    await grabarPermiso($, par.sesion, permiso!)
     return { deny: 'orquestador-worker: la aprobación no llegó y quedó sin efecto: ' + fallo }
   }
   await anotar($, s, {
     tipo: 'aprobado',
-    paso: permiso!.paso ?? a.plan_id,
+    paso: (aCorreccion ? base.correccion!.paso : permiso!.paso) ?? a.plan_id,
     resumen: a.decisiones_de_dani.length ? 'plan ' + a.plan_id : 'plan ' + a.plan_id + ', sin decisiones tuyas según el orquestador',
     deDani: a.decisiones_de_dani.map(d => resumir(d.decision) + ' («' + resumir(d.cita, 60) + '»' + (d.fuente === 'doc' ? ', del Doc' : '') + ')'),
     sinPreguntar: a.decidido_sin_preguntar.map(d => resumir(d, 140)),
