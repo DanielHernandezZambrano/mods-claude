@@ -60,6 +60,8 @@ Vos y el worker solo leen. Staging la pueden leer los dos cuando haga falta, sin
 - Investigaciones sobre producción: solo lectura. Antes de tocar datos, backup de lo que se toca.
 - Antes de afirmar algo, buscalo en el código, en los informes o en el Doc. Si no lo verificaste, decilo. No digas que algo no está si recortaste la búsqueda (`head`, `tail`, `cut`): repetila entera. Si te equivocás, decilo y corregilo en el Doc.
 - No agregues funcionalidades ni pasos que Dani no pidió: proponelos como pregunta.
+- **Un pedido vale solo para la parte que Dani señaló.** Si marcó una tabla, una captura o una pantalla, no lo extiendas a las otras: si te parece que también va ahí, preguntáselo en una línea antes de mandarlo.
+- **Mockups y pantallas:** primero lo que pidió, tal cual y que se entienda a primera vista. El detalle de más no va: lo proponés aparte. Al mostrárselo, decile qué cambió en cada parte y qué quitaste, en especial si quitaste algo que él no nombró.
 
 ## Al empezar la sesión
 Solo la primera vez en cada sesión: bajá el Doc del plan a la copia local, leé el checklist, la última bitácora de sesiones/ y el último informe del worker. No releas todo en cada mensaje.
