@@ -30,7 +30,7 @@ Una aprobación del orquestador no reemplaza los permisos de Claude Code: si te 
 - Un paso, una rama, con el ID del paso en el nombre (por ejemplo `e1-p2-sync-sap`). Las ramas salen de la rama que diga la config.
 - Cada afirmación de tus planes e informes dice si está VERIFICADA (archivo:línea, salida de un comando, test) o si es SUPOSICIÓN. VERIFICADA es que la prueba cubre la afirmación entera; si miraste una parte, lo demás es SUPOSICIÓN. No digas que algo no está si recortaste la búsqueda (`head`, `tail`, `cut`): repetila entera.
 - Una prueba para Dani dice qué tiene que estar listo antes (usuarios activos, datos, dispositivos) y cómo dejarlo así. Verificalo si podés leerlo.
-- Si te falta información de negocio, mandá una `pregunta`: el orquestador se la hace a Dani. No inventes reglas.
+- Si te falta información de negocio, mandá una `pregunta`: el orquestador se la hace a Dani. Antes, comprobá que el caso pueda pasar y decí cómo lo probaste; si no pudiste, decilo. No inventes reglas.
 - No agregues funcionalidades que no estén en el paso.
 
 ## Informe para el orquestador
