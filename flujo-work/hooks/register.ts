@@ -277,6 +277,14 @@ const COMANDOS_DE_ROL = ['orquestador', 'worker', 'rol', 'sin-rol']
 const OTRO_MOD = 'orquestador-worker'
 
 /** ¿Este prompt cuenta para el protocolo? Lo tipeado por Dani, o el mensaje que manda orquestador-worker. */
+/**
+ * ¿Es un mensaje del orquestador? Llega como el de cualquier otra sesión (`peer`, sin decir qué mod lo mandó):
+ * se reconoce por el encabezado del canal. Solo sirve para sumar instrucciones, nunca para habilitar algo.
+ */
+export function delOrquestador(origin: { kind: string }, texto: string): boolean {
+  return origin.kind === 'peer' && /^\[orquestador → worker\] /m.test(texto)
+}
+
 export function cuentaParaProtocolo(origin: { kind: string; name?: string }, comando?: string): boolean {
   if (comando && COMANDOS_DE_ROL.includes(comando)) return false
   return origin.kind === 'composer' || (origin.kind === 'plugin' && origin.name === OTRO_MOD)
@@ -460,10 +468,17 @@ export const register: Register = on => {
     let conReglas = false
     // El cierre va siempre, también con el flujo apagado
     const origen = e.origin as { kind: string; name?: string }
-    if (!e.command && cuentaParaProtocolo(origen) && esCierre(e.text, origen.kind === 'plugin')) context.push(pasosDeCierre(await rolDeSesion($)))
+    const delCanal = delOrquestador(origen, e.text)
+    let text = e.text
+    if (!e.command && (delCanal || cuentaParaProtocolo(origen)) && esCierre(e.text, delCanal || origen.kind === 'plugin')) {
+      const pasos = pasosDeCierre(await rolDeSesion($))
+      // Un mensaje que entra con el turno en curso no siempre trae el context: ahí va en el texto
+      if (delCanal && e.turnId) text += '\n\n' + pasos
+      else context.push(pasos)
+    }
     if (!s.disabled && !e.command) {
       const conProtocolo = !sinProtocolo(await rolDeSesion($))
-      if (!s.started && cuentaParaProtocolo(e.origin as { kind: string; name?: string })) {
+      if (!s.started && (delCanal || cuentaParaProtocolo(origen))) {
         s.started = true
         if (conProtocolo) context.push(await buildProtocol($))
       }
@@ -474,7 +489,7 @@ export const register: Register = on => {
         s.reglasEnviadas = conReglas = true
       }
     }
-    const r = await next(context.length ? { ...e, context: [...(e.context ?? []), ...context] } : e)
+    const r = await next(context.length || text !== e.text ? { ...e, text, context: [...(e.context ?? []), ...context] } : e)
     if (!r.drop) await save($, s)
     // El prompt no salió: las reglas quedan para el próximo
     else if (conReglas) await save($, { ...(await load($)), reglasEnviadas: false })

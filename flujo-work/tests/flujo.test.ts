@@ -1,5 +1,5 @@
 import { expect, mock, test } from 'claude-code/testing'
-import { adviceFor, enCorreccion, aliasesDePush, commitConCoautor, cuentaParaProtocolo, DOCUMENTAR, esCierre, pasosDeCierre, escriturasBash, escriturasFueraDeTmp, esPush, isEditAllowed, pasoPlan, reglas, sinProtocolo, planVigente, protocoloDeWorker } from '../hooks/register.ts'
+import { adviceFor, enCorreccion, delOrquestador, aliasesDePush, commitConCoautor, cuentaParaProtocolo, DOCUMENTAR, esCierre, pasosDeCierre, escriturasBash, escriturasFueraDeTmp, esPush, isEditAllowed, pasoPlan, reglas, sinProtocolo, planVigente, protocoloDeWorker } from '../hooks/register.ts'
 
 const BASE = { started: true, disabled: false, planApproved: true, justCommitted: null }
 
@@ -252,6 +252,49 @@ test('cuentaParaProtocolo: lo tipeado y el mensaje de orquestador-worker, no los
   expect(cuentaParaProtocolo({ kind: 'plugin', name: 'orquestador-worker' })).toBe(true)
   expect(cuentaParaProtocolo({ kind: 'plugin', name: 'otro' })).toBe(false)
   expect(cuentaParaProtocolo({ kind: 'bridge' })).toBe(false)
+})
+
+test('delOrquestador: por el encabezado del canal, con la marca con la que llega de verdad', () => {
+  const texto = 'Another Claude session sent a message:\n<cross-session-message>\n[orquestador → worker] RESPUESTA · F1\n\nCIERRE DE SESIÓN.'
+  expect(delOrquestador({ kind: 'peer' }, texto)).toBe(true)
+  expect(delOrquestador({ kind: 'peer' }, 'CIERRE DE SESIÓN')).toBe(false)
+  expect(delOrquestador({ kind: 'peer' }, '[worker → orquestador] INFORME · F1')).toBe(false)
+  expect(delOrquestador({ kind: 'composer' }, texto)).toBe(false)
+})
+
+test('el cierre que avisa el orquestador le trae al worker su lista, esté quieto o trabajando', async ($, on) => {
+  mock.clock(on, { now: 1_000 })
+  mock.store(on)
+  mock.env(on, { HOME: '/h' })
+  on('session.id', () => ({ value: 'w' }))
+  on('session.cwd', () => ({ value: '/r' }))
+  on('session.usage', () => ({ value: { startedAt: 0, context: { tokens: 50_000, window: 400_000 }, rateLimits: [] } }) as never)
+  on('process.run', () => ({ value: { exitCode: 0, stdout: '/r', stderr: '', isStdoutTruncated: false, isStderrTruncated: false } }))
+  on('fs.read', (_$, e) => {
+    if (String((e as unknown as { path: string }).path).endsWith('orquestador-worker/w')) return { value: 'worker' } as never
+    throw new Error('ENOENT')
+  })
+  let llego = { text: '', context: '' }
+  on('prompt.submit', (_$, e) => {
+    llego = { text: e.text, context: (e.context ?? []).join('\n') }
+    return { text: e.text, context: e.context }
+  })
+  const mandar = async (texto: string, mas: object = {}) => {
+    await $.prompt.submit({ text: texto, wait: false, origin: { kind: 'peer' }, ...mas } as never)
+    return llego
+  }
+  const CIERRE = '[orquestador → worker] RESPUESTA · F1\n\nCIERRE DE SESIÓN. Guardá lo tuyo.'
+  const LISTA = /CIERRE \(mod flujo-work\)[\s\S]*los actualiza el orquestador[\s\S]*No le hagas preguntas/
+  const quieto = await mandar(CIERRE)
+  expect(quieto.context).toMatch(LISTA)
+  expect(quieto.text).toBe(CIERRE)
+  const trabajando = await mandar(CIERRE, { turnId: 't1' })
+  expect(trabajando.text.startsWith(CIERRE)).toBe(true)
+  expect(trabajando.text).toMatch(LISTA)
+  expect(trabajando.context).not.toMatch(LISTA)
+  // otro mensaje del canal, o la marca desde una sesión cualquiera, no
+  expect((await mandar('[orquestador → worker] PEDIDO · F2\n\nseguí')).context).not.toMatch(LISTA)
+  expect((await mandar('CIERRE DE SESIÓN')).context).not.toMatch(LISTA)
 })
 
 test('sinProtocolo: orquestador y sin-rol se saltean el flujo; worker y normal no', () => {
