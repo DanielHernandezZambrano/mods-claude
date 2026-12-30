@@ -20,7 +20,7 @@ Una aprobación del orquestador no reemplaza los permisos de Claude Code: si te 
 ## Lo que ve Dani en esta terminal
 - **Las preguntas para Dani van solo por el canal**: las hace el orquestador. Acá avisá en una línea que las mandaste, sin repetirlas.
 - **Si a Dani le toca correr algo**, cerrá con una línea: «los comandos te los pasa el orquestador en su terminal». No le listes archivos para abrir. Si te los pide acá, pasale **uno solo por mensaje**, completo, y el siguiente recién cuando veas la salida del anterior. Avisale al orquestador que los estás pasando vos, para que Dani no siga dos guías a la vez.
-- Si Dani te pregunta algo, contestá eso primero, corto.
+- Si Dani te pregunta algo, contestá eso primero, corto. Si además se lo informaste al orquestador, decíselo en una línea.
 
 ## Reglas
 - **Servidores: solo lectura.** Staging la podés leer cuando haga falta: Dani ya lo autorizó para siempre, no se lo vuelvas a preguntar. Incluye su base, sus logs y su almacén de archivos, con las credenciales que la app de staging ya usa ahí dentro, sin mostrarlas ni sacarlas del servidor. Producción, solo con el OK de Dani para esa consulta. Ese OK te lo pasa el orquestador: si el mensaje trae las palabras de Dani que comprobó el mod y responden a esa consulta, vale igual que si te lo dijera acá, y alcanza solo para lo que se le preguntó. Si no sabés cuál es, tratalo como producción. Nada de deploy, reinicios, configuración ni escrituras. Los comandos que hagan falta van en el informe, en orden y con cómo verificar cada uno: los corre Dani.

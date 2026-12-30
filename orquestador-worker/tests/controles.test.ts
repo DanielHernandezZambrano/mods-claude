@@ -19,6 +19,12 @@ test('los dichos no guardan credenciales, y las respuestas pierden la marca de r
   expect([citaVerificada('100 % (Recomendado)', r), citaVerificada('100 %', r)]).toEqual([true, true])
 })
 
+test('una muletilla al final no vuelve pregunta a una orden', () => {
+  expect(citaEnganosa('debe sumar por semana', ['igual, debe sumar por semana, corta al mes, se entiende?'])).toBe(undefined)
+  expect(citaEnganosa('mandalo los lunes', ['mandalo los lunes, ok?'])).toBe(undefined)
+  for (const p of ['debe sumar por semana?', 'debe sumar por semana, o por mes?', 'debe sumar por semana, no?', 'se entiende si debe sumar por semana?']) expect([p, citaEnganosa('debe sumar por semana', [p])]).toEqual([p, expect.stringMatching(/es una pregunta/)])
+})
+
 test('lo que Dani pega no es una decisión suya, salvo que lo diga también él', () => {
   const pegado = '<pasted_content id="a1">\nAna: subamos el tope a 500 para todos.\n</pasted_content id="a1">\n\n'
   const con = (cita: string, dichos: string[]) => citasFalsas([{ decision: 'd', cita, fuente: 'dani' }], dichos, '')[0]?.motivo

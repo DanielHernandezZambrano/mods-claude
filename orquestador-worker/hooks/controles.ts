@@ -50,6 +50,9 @@ const COMO_ES_HOY = /\(hoy\b(?:[^()]|\([^()]*\))*\)|\bque hoy no (?:existen?|est
 const CONDICION = /\b(?:salvo|excepto|menos|pero|sigue|siguen|queda|quedan|debe|deben|solo si)\b/i
 const sinComoEsHoy = (frase: string) => frase.replace(COMO_ES_HOY, t => (CONDICION.test(t) ? t : ' '))
 
+// «…, ¿se entiende?» u «…, ok?» al final piden confirmación de que se entendió: la frase sigue siendo una orden
+const MULETILLA = /,\s*¿?\s*(?:se entiende|me (?:entend[eé]s|explico)|entend[eé]s|entendido|ok|oka|okey|dale|viste|s[ií])\s*\?+\s*$/i
+
 /**
  * Por qué una cita que existe no alcanza como decisión: es una pregunta de Dani, o le recortaron la
  * negación o la excepción de la frase. undefined si en algún lado la dijo limpia. Con `esDoc`, la descripción
@@ -69,7 +72,7 @@ export function citaEnganosa(cita: string, dichos: readonly string[], esDoc = fa
       if (donde(limpia) >= 0) f = limpia
       const i = donde(f)
       const resto = ' ' + f.slice(0, i) + ' ' + f.slice(i + c.length)
-      if (frase.trim().endsWith('?')) motivo ??= 'es una pregunta de Dani, no una decisión: «' + frase.trim() + '»'
+      if (frase.trim().endsWith('?') && !MULETILLA.test(frase)) motivo ??= 'es una pregunta de Dani, no una decisión: «' + frase.trim() + '»'
       else if (NEGACION.test(resto)) motivo ??= 'le falta parte de la frase, que la cambia: «' + frase.trim() + '»'
       else return undefined
     }

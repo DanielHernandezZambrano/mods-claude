@@ -331,7 +331,9 @@ async function control($: EngineInterface, s: Estado, permiso: Permiso | null): 
   const ramas: Rama[] = []
   for (const [rama, sha] of Object.entries(ahora)) {
     if (antes[rama] === sha) continue
-    const salida = await sh($, ['git', '-C', s.root, '-c', 'core.quotePath=false', 'log', '--ignore-missing', '--name-only', '--format=', sha, '--not', ...new Set(Object.values(antes))])
+    // Lo que ya está en el remoto lo trajo un merge, no el worker: de un merge cuenta solo lo que se resolvió a
+    // mano (--cc). La copia remota de la misma rama no se descuenta: pushearla no puede esconder archivos
+    const salida = await sh($, ['git', '-C', s.root, '-c', 'core.quotePath=false', 'log', '--ignore-missing', '--cc', '--name-only', '--format=', sha, '--not', ...new Set(Object.values(antes)), '--exclude=*/' + rama, '--remotes'])
     const archivos = salida.split('\n').filter(Boolean)
     if (archivos.length) ramas.push({ rama, archivos })
   }
