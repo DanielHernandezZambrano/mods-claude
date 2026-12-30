@@ -90,6 +90,8 @@ test('enviar y aprobar_plan: el orquestador manda, aprueba y el permiso queda es
   const disco: Record<string, string> = { [CANAL + 'w.permiso.json']: JSON.stringify(PLAN) }
   let ses = 'o'
   let llega = true
+  let tocado = 'a.py\n\nb.py\nsesiones/x.md'
+  let hayArchivo = ''
   const enviados: { to: unknown; text: string }[] = []
   on('ui.status', () => ({ value: undefined }) as never)
   on('ui.toast', () => ({ value: undefined }) as never)
@@ -103,7 +105,8 @@ test('enviar y aprobar_plan: el orquestador manda, aprueba y el permiso queda es
   on('process.run', (_$, e) => {
     const argv = (e as unknown as { argv: string[] }).argv.join(' ')
     const stdout = argv.includes('for-each-ref') ? 'main aaaaaaa\nf1 bbbbbbb'
-      : argv.includes(' log ') ? 'a.py\n\nb.py\nsesiones/x.md'
+      : argv.includes(' log ') ? tocado
+      : argv.startsWith('find ') ? hayArchivo
       : argv.includes('worktree') ? 'worktree ' + ROOT + '\nHEAD bbbbbbb\nbranch refs/heads/f1'
       : argv.includes('status') ? ' M c.py\n?? auditoria/docs_google/historial/'
       : argv.includes('docs ') ? 'El tope es 100.\n\nOrquestador, 2026-01-01: los admin pueden borrar todo.'
@@ -330,6 +333,55 @@ test('enviar y aprobar_plan: el orquestador manda, aprueba y el permiso queda es
   llega = true
   expect((await llamar(ENVIAR, { tipo: 'correccion', paso: 'F1', texto: 'x', puntos: ['punto nuevo'] })).result).toMatch(/«punto nuevo» 1 de 3/)
   ses = 'w'
+
+  // UI: sin la skill instalada no se exige nada; instalada, va antes de dibujar y una vez por paso
+  const pantalla = { file_path: ROOT + '/web/a.templ' }
+  disco[CANAL + 'w.permiso.json'] = JSON.stringify(enMarcha)
+  expect((await llamar('Edit', pantalla)).deny).toBe(undefined)
+  disco['/h/.claude/skills/namethatui/SKILL.md'] = 'x'
+  expect((await llamar('Edit', pantalla)).deny).toMatch(/todavía no pasaste la skill namethatui/)
+  expect((await llamar('Bash', { command: 'echo x > web/a.css' })).deny).toMatch(/namethatui/)
+  for (const f of ['/a.py', '/tests/a.html', '/web/a.test.tsx']) expect((await llamar('Edit', { file_path: ROOT + f })).deny).toBe(undefined)
+  // lo que se escribió por otro lado lo ve git al informar
+  tocado = 'web/a.templ'
+  const informar = (extra: object = {}) => llamar(ENVIAR, { tipo: 'informe', paso: 'F1', texto: 'listo', ...extra })
+  expect((await informar({ capturas: [] })).deny).toMatch(/namethatui/)
+  await llamar('Skill', { skill: 'otra' })
+  expect((await llamar('Edit', pantalla)).deny).toMatch(/namethatui/)
+  await llamar('Skill', { skill: 'namethatui' })
+  expect((await llamar('Edit', pantalla)).deny).toBe(undefined)
+  // el informe lleva capturas que existen, y el orquestador no sigue sin abrirlas
+  expect((await informar()).deny).toMatch(/Mandá en capturas/)
+  expect((await informar({ capturas: ['a.png'] })).deny).toMatch(/ruta completa/)
+  expect((await informar({ capturas: ['/c/a.png'] })).deny).toMatch(/no existe la captura/)
+  hayArchivo = 'x'
+  expect((await informar({ capturas: ['/c/a.png', '/c/b.png'] })).result).toMatch(/Enviado/)
+  expect(enviados.at(-1)!.text).toMatch(/Abrí con Read estas capturas/)
+  ses = orquestador
+  const panel = { tipo: 'correccion', paso: 'F1', texto: 'x', puntos: ['panel feo'], archivos: ['web/a.templ'] }
+  await llamar('Read', { file_path: '/c/a.png' })
+  for (const t of ['AskUserQuestion', APROBAR]) expect((await llamar(t, {})).deny).toMatch(/no abriste sus capturas.*: \/c\/b\.png$/)
+  expect((await llamar(ENVIAR, panel)).deny).toMatch(/b\.png/)
+  await llamar('Read', { file_path: '/c/b.png' })
+  expect((await llamar(ENVIAR, panel)).result).toMatch(/Enviado/)
+  // si le corrigen la UI, la skill va de nuevo
+  ses = 'w'
+  expect((await llamar('Edit', pantalla)).deny).toMatch(/namethatui/)
+  await llamar('Skill', { skill: 'namethatui' })
+  expect((await informar({ capturas: [] })).result).toMatch(/Enviado/)
+  expect(enviados.at(-1)!.text).toMatch(/no cambia nada de lo que se ve/)
+  // la sugerencia de Impeccable: una vez por proyecto, solo con UI y si no se usó ya
+  const planear = async (archivos: string[]) => (await llamar(ENVIAR, { tipo: 'plan', paso: 'F9', texto: 'x', archivos }), enviados.at(-1)!.text)
+  expect(await planear(['web/a.html'])).not.toMatch(/Impeccable/)
+  hayArchivo = ''
+  expect(await planear(['a.py'])).not.toMatch(/Impeccable/)
+  // la skill pasada antes de mandar el plan vale para ese paso
+  disco[CANAL + 'w.permiso.json'] = JSON.stringify({ estado: 'revocado', plan: '', at: 0 })
+  await llamar('Skill', { skill: 'namethatui' })
+  expect(await planear(['web/a.html'])).toMatch(/PLAN · F9[\s\S]*sugerile a Dani usar Impeccable/)
+  expect(await planear(['web/a.html'])).not.toMatch(/Impeccable/)
+  expect((await llamar('Edit', pantalla)).deny).toBe(undefined)
+  disco[CANAL + 'w.permiso.json'] = JSON.stringify(enMarcha)
 
   // un script que va al servidor se lee antes de correr
   disco['/r/leer.sh'] = 'pm2 list'

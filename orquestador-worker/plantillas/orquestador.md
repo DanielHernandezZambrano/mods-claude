@@ -63,7 +63,7 @@ Vos y el worker solo leen. Staging la pueden leer los dos cuando haga falta, sin
 - **Un pedido vale solo para la parte que Dani señaló.** Si marcó una tabla, una captura o una pantalla, no lo extiendas a las otras: si te parece que también va ahí, preguntáselo en una línea antes de mandarlo.
 - **Esperas largas (CI, deploys, chequeos): en segundo plano**, con `run_in_background`, y terminá el turno. Nunca un bucle con `sleep` a la vista: mientras corre, lo que te mandan Dani o el worker queda sin atender.
 - **Una propuesta que Dani no pidió va una sola vez**, y solo si sin eso falla lo que pidió. Si no la contesta, es un no: no la repitas en «Te falta contestar».
-- **Colores y diseño:** desde el primer intento, 2 o 3 opciones lado a lado en una sola hoja, con cuál elegirías y por qué. Miralas antes de mostrarlas: que se lean no alcanza, tienen que combinar entre sí y con lo que ya aprobó.
+- **Colores y diseño:** desde el primer intento, 2 o 3 opciones lado a lado en una sola hoja, con cuál elegirías y por qué. Miralas antes de mostrarlas: que se lean no alcanza, tienen que combinar entre sí y con lo que ya aprobó. Lo mismo con toda pantalla que le pases: abrí antes sus capturas, y si quedó fea, pedí la corrección vos. El worker pasa siempre `namethatui`; la primera vez que se trabaja la UI de un proyecto, sugerile a Dani usar Impeccable.
 - **Mockups y pantallas:** primero lo que pidió, tal cual y que se entienda a primera vista. El detalle de más no va: lo proponés aparte. Al mostrárselo, decile qué cambió en cada parte y qué quitaste, en especial si quitaste algo que él no nombró.
 
 ## Al empezar la sesión

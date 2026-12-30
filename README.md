@@ -53,6 +53,7 @@ Necesita Cinnamon (X11) y `wmctrl`. El click enfoca la ventana exacta en termina
 El canal entre las dos sesiones son dos herramientas que usa Claude, no uno:
 
 - `enviar`: el orquestador manda `pedido`, `siguiente` (un paso nuevo que queda en cola), `agregado`, `correccion` o `respuesta`; el worker manda `plan`, `informe`, `pregunta` o `avance` (un aviso que no espera respuesta). Encuentra sola a la otra sesión: rol opuesto, viva y en la misma carpeta (o la única en otro worktree del repo).
+- Cuando un paso toca UI: el worker no puede editarla sin haber pasado antes la skill `namethatui` (si está instalada), el informe lleva capturas y el orquestador tiene que abrirlas antes de seguir. La primera vez en un proyecto, el mod le recuerda sugerir Impeccable.
 - `aprobar_plan`: solo el orquestador. Habilita la edición del worker en `flujo-work`; no aprueba si quedan decisiones pendientes de la persona. Un plan o un pedido nuevo la vuelven a bloquear. Un `agregado` suma algo a un paso ya aprobado sin frenar lo que estaba habilitado: el worker manda un plan aparte solo de lo nuevo. En `archivos_extra` van los archivos que se autorizan al aprobar y el plan no declaraba.
 
 Salvaguardas que aplica el mod, sin depender de que Claude obedezca:

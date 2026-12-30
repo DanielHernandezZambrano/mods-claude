@@ -1,5 +1,6 @@
 import type { EngineInterface, Register } from 'claude-code'
 import { scriptProhibido } from './scripts.ts'
+import { FALTA_SKILL, SKILL_UI, SUGERIR_IMPECCABLE, avisoCapturas, esSkillUI, esUI } from './ui.ts'
 import { TIPOS, llevaPedido, agregadoInvalido, aprobacionInvalida, armarMensaje, elegirPar, mensajeInvalido, otroRol, parseLineas, sumarArchivos, tocaServidor, archivosDeCorreccion, conCorreccion, habilitarCorreccion, SIN_PERMISO } from './canal.ts'
 import { empezarAMedir, huboCompactacion } from './contexto.ts'
 import { destinosBash, normalizarRuta } from './bash.ts'
@@ -322,8 +323,8 @@ async function ramasDe($: EngineInterface, root: string): Promise<Record<string,
   return parseRamas(await sh($, ['git', '-C', root, 'for-each-ref', '--format=%(refname:short) %(objectname)', 'refs/heads']))
 }
 
-/** Compara con git lo que se tocó desde que el worker mandó el plan. Vacío si no hay con qué comparar. */
-async function control($: EngineInterface, s: Estado, permiso: Permiso | null, paso: string): Promise<string | undefined> {
+/** Lo que cambió en git desde que el worker mandó el plan. Vacío si no hay con qué comparar. */
+async function cambios($: EngineInterface, s: Estado, permiso: Permiso | null): Promise<{ ramas: Rama[]; sueltos: string[] } | undefined> {
   if (!permiso?.archivos || !permiso.ramas) return undefined
   const antes = permiso.ramas
   const ahora = await ramasDe($, s.root)
@@ -351,8 +352,56 @@ async function control($: EngineInterface, s: Estado, permiso: Permiso | null, p
       if (archivo && !(archivo + '/').startsWith(s.copias + '/')) sueltos.push((dir === s.root ? '' : dir + '/') + archivo)
     }
   }
+  return { ramas, sueltos }
+}
+
+/** Compara esos cambios con el plan, y dice si alguno es de UI. */
+async function control($: EngineInterface, s: Estado, permiso: Permiso | null, paso: string): Promise<{ texto: string; ui: boolean } | undefined> {
+  const c = await cambios($, s, permiso)
+  if (!c) return undefined
   const otros = [...new Set((await leerRegistro($, s.root)).map(e => e.paso))]
-  return controlDeArchivos(permiso.archivos, ramas, sueltos, rama => pasoDeRama(rama, paso, otros))
+  const ajena = (rama: string) => pasoDeRama(rama, paso, otros)
+  return {
+    texto: controlDeArchivos(permiso!.archivos!, c.ramas, c.sueltos, ajena),
+    ui: [...c.ramas.filter(r => !ajena(r.rama)).flatMap(r => r.archivos), ...c.sueltos].some(esUI),
+  }
+}
+
+// --- UI ------------------------------------------------------------------
+
+// Los pasos en los que el worker ya pasó la skill. Vacío: la pasó planeando, antes de tener paso
+const claveSkill = (sesion: string) => 'skill-ui:' + sesion
+// Las capturas que el orquestador todavía no abrió
+const claveCapturas = (sesion: string) => 'capturas:' + sesion
+
+const lista = async ($: EngineInterface, clave: string): Promise<string[]> => ((await $.store.get(clave)) as string[] | undefined) ?? []
+
+const pasosDe = (p: Permiso | null): string[] => [p?.paso ?? '', ...(p?.correccion ? [p.correccion.paso] : [])]
+
+/** Solo se exige si la skill está instalada: el mod no puede pedir algo que no hay. */
+async function haySkillUI($: EngineInterface, root: string): Promise<boolean> {
+  const home = (await $.env.get('HOME')) ?? ''
+  for (const base of [home, root]) if ((await leer($, base + '/.claude/skills/' + SKILL_UI + '/SKILL.md')) !== null) return true
+  return false
+}
+
+/** ¿El worker va a escribir UI sin haber pasado la skill en este paso? */
+async function faltaSkill($: EngineInterface, s: Estado, e: Llamada): Promise<boolean> {
+  const cwd = await $.session.cwd()
+  const rutas = e.tool === 'Bash' ? destinosBash(String(e.command ?? ''), cwd, (await $.env.get('HOME')) ?? '').map(d => d.ruta)
+    : e.tool === 'Edit' || e.tool === 'Write' ? [String(e.file_path ?? '')] : []
+  if (!rutas.some(r => esUI(r) && (!r.startsWith('/tmp/') || dentro(r, s.root))) || !(await haySkillUI($, s.root))) return false
+  const yo = await $.session.id()
+  const hechos = await lista($, claveSkill(yo))
+  return !pasosDe(await leerPermiso($, yo)).some(p => hechos.includes(p))
+}
+
+/** La primera vez que un plan toca UI en este repo, si nadie usó Impeccable todavía. */
+async function primeraUI($: EngineInterface, s: Estado, archivos: readonly string[]): Promise<string | undefined> {
+  if (!archivos.some(esUI)) return undefined
+  const clave = 'ui-vista:' + ((await miFicha($, s.rol!, s.root)).comun || s.root)
+  if ((await $.store.get(clave)) || (await sh($, ['find', s.root, '-maxdepth', '1', '-name', '.impeccable']))) return undefined
+  return clave
 }
 
 // --- pausa ---------------------------------------------------------------
@@ -429,10 +478,14 @@ async function enviar($: EngineInterface, s: Estado, m: Mensaje): Promise<{ deny
     cuenta = ' Correcciones: ' + verPuntos(c.puntos) + '.'
   }
   let planId: string | undefined
+  let primera: string | undefined
   let esAgregado = false
   const yo = await $.session.id()
   if (m.tipo === 'plan') {
     // Un plan nuevo vuelve a cerrar la edición hasta que lo aprueben
+    primera = await primeraUI($, s, m.archivos!)
+    const hechos = await lista($, claveSkill(yo))
+    if (hechos.includes('')) await $.store.set(claveSkill(yo), [...hechos.filter(h => h), paso])
     planId = m.paso.trim().replace(/\s+/g, '-') + '-' + (await $.clock.now()).toString(36)
     // Si ya venía trabajando en este paso, se sigue comparando desde el principio del paso
     const previo = await leerPermiso($, yo)
@@ -477,14 +530,24 @@ async function enviar($: EngineInterface, s: Estado, m: Mensaje): Promise<{ deny
   const corregido = mio?.correccion?.paso === paso ? mio.correccion : undefined
   // El plan aprobado puede ser de otro paso: compararlo con ése daría avisos falsos
   const deOtro = mio?.archivos && !corregido && mio.paso !== undefined && mio.paso !== paso
+  const visto = m.tipo === 'informe' && !deOtro ? await control($, s, corregido ? conCorreccion(mio!) : mio, paso) : undefined
+  if (visto?.ui) {
+    if ((await haySkillUI($, s.root)) && !(await lista($, claveSkill(yo))).includes(paso)) return { deny: 'orquestador-worker: ' + FALTA_SKILL }
+    if (!m.capturas) return { deny: 'orquestador-worker: este informe toca UI. Mandá en capturas las imágenes de cómo quedó cada pantalla que cambió, con la ruta completa, después de mirarlas vos. Si no cambia nada de lo que se ve, mandá capturas: [].' }
+    for (const c of m.capturas) if (!(await sh($, ['find', c, '-size', '+0']))) return { deny: 'orquestador-worker: no existe la captura ' + c + '.' }
+  }
   const revision = m.tipo !== 'informe' ? undefined : deOtro
     ? 'CONTROL DEL MOD: no comparé archivos, porque el plan que tiene el worker es de ' + mio!.paso + ' y este informe es de ' + paso + '. Si este paso cambió algo, miralo en git.'
-    : await control($, s, corregido ? conCorreccion(mio!) : mio, paso)
-  const fallo = await mandar($, par.sesion, armarMensaje(rol, m, planId, revision, esAgregado))
+    : visto && visto.texto + (visto.ui ? '\n\n' + avisoCapturas(m.capturas!) : '')
+  const fallo = await mandar($, par.sesion, armarMensaje(rol, m, planId, primera ? SUGERIR_IMPECCABLE : revision, esAgregado))
   if (fallo) {
     for (const d of deshacer) await d()
     return { deny: 'orquestador-worker: el mensaje no llegó: ' + fallo }
   }
+  if (primera) await $.store.set(primera, true)
+  if (visto?.ui) await $.store.set(claveCapturas(par.sesion), m.capturas!)
+  // Le corrigieron la UI: la skill va de nuevo
+  if (paraCorregir.some(esUI)) await $.store.set(claveSkill(par.sesion), (await lista($, claveSkill(par.sesion))).filter(p => p !== paso))
   // Con el informe se termina lo que habilitó la corrección
   // salvo que falte el plan de un agregado a esa corrección: ahí se cierra con el informe siguiente
   if (corregido && !mio!.agregado?.correccion) {
@@ -568,6 +631,7 @@ const HERRAMIENTAS = [
         texto: { type: 'string', description: 'El mensaje completo. La otra sesión no ve tu conversación' },
         palabras_de_dani: { type: 'string', description: 'Obligatorio en un pedido, un siguiente o un agregado, y en una respuesta que lleva el OK de Dani: lo que escribió, copiado textual, sin traducir, resumir ni agregar nada. El mod lo compara con lo que escribió; para saltear una parte, «…»' },
         archivos: { type: 'array', items: { type: 'string' }, description: 'Obligatorio en un plan: rutas desde la raíz del repo que se van a crear, cambiar o borrar. Vale una carpeta terminada en / o un patrón con *, pero solo lo que de verdad vas a tocar. Al mandar el informe, el mod marca lo que quedó afuera. Opcional en una correccion de un paso que ya aprobaste: los archivos exactos que el worker puede editar para corregirlo, sin mandar otro plan' },
+        capturas: { type: 'array', items: { type: 'string' }, description: 'Obligatorio en un informe que toca UI: capturas de cómo quedó cada pantalla que cambió, con la ruta completa. [] si no cambia nada de lo que se ve' },
         puntos: { type: 'array', items: { type: 'string' }, description: 'Obligatorio en una correccion: nombre corto de cada cosa que corregís. Si es la misma que ya pediste, exactamente el mismo nombre: el mod cuenta hasta 3 por punto' },
       },
       required: ['tipo', 'paso', 'texto'],
@@ -775,6 +839,31 @@ export const register: Register = on => {
     if (!ahora.rol || (ahora.inyectado && !cayo)) return r
     if (!ahora.inyectado) await guardar($, { ...ahora, inyectado: true })
     return { ...r, context: [...(r.context ?? []), ahora.prompt] }
+  })
+
+  // UI: el worker pasa la skill antes de dibujar y el orquestador abre las capturas antes de seguir
+  on('tool.call', { tool: ['Bash', 'Edit', 'Write', 'Skill', 'Read', 'AskUserQuestion', ENVIAR, APROBAR] }, async ($, e, next) => {
+    const s = await cargar($)
+    if (!s.rol) return next(e)
+    const l = e as unknown as Llamada & { skill?: string }
+    const yo = await $.session.id()
+    if (s.rol === 'worker') {
+      if (await faltaSkill($, s, l)) return { deny: 'orquestador-worker: ' + FALTA_SKILL }
+      const r = await next(e)
+      if (l.tool === 'Skill' && esSkillUI(l.skill) && !r.deny && !r.isError) {
+        await $.store.set(claveSkill(yo), [...new Set([...(await lista($, claveSkill(yo))), ...pasosDe(await leerPermiso($, yo))])])
+      }
+      return r
+    }
+    const faltan = [ENVIAR, APROBAR, 'AskUserQuestion'].includes(l.tool) ? await lista($, claveCapturas(yo)) : []
+    if (faltan.length) return { deny: 'orquestador-worker: el último informe toca UI y no abriste sus capturas. Miralas con Read y fijate si quedaron bien: ' + faltan.join(', ') }
+    const r = await next(e)
+    // Aunque falle: una captura que ya no está no puede dejarlo trabado
+    if (l.tool === 'Read' && !r.deny) {
+      const quedan = await lista($, claveCapturas(yo))
+      if (quedan.includes(String(l.file_path))) await $.store.set(claveCapturas(yo), quedan.filter(c => c !== l.file_path))
+    }
+    return r
   })
 
   // Las respuestas de Dani a las preguntas también son sus palabras

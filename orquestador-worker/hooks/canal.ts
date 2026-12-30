@@ -66,7 +66,7 @@ export function elegirPar(yo: Ficha, fichas: readonly Ficha[], vivas: ReadonlySe
   return { ok: false, motivo: 'hay ' + lista.length + ' sesiones con rol ' + rol + ' para este repo y no sé cuál es la tuya. Pedile a Dani que cierre la que sobra o corra /sin-rol en ella.' }
 }
 
-export type Mensaje = { tipo: string; paso: string; texto: string; palabras_de_dani?: string; archivos?: string[]; puntos?: string[] }
+export type Mensaje = { tipo: string; paso: string; texto: string; palabras_de_dani?: string; archivos?: string[]; puntos?: string[]; capturas?: string[] }
 
 /** Por qué no se puede mandar, o undefined. */
 export function mensajeInvalido(rol: RolCanal, m: Mensaje): string | undefined {
@@ -81,6 +81,7 @@ export function mensajeInvalido(rol: RolCanal, m: Mensaje): string | undefined {
     const mal = archivosDeCorreccion(m).filter(a => /[*?]|\/$|^[/~]|(?:^|\/)\.\.(?:\/|$)/.test(a))
     if (mal.length) return 'en una correccion van archivos exactos, desde la raíz del repo, sin carpetas ni comodines. No sirven: ' + mal.join(', ') + '.'
   }
+  if (m.capturas !== undefined && !(Array.isArray(m.capturas) && m.capturas.every(c => typeof c === 'string' && /^\/.+\.(?:png|jpe?g|webp)$/i.test(c)))) return 'capturas es una lista de imágenes, con la ruta completa.'
   if (m.tipo === 'plan' && !(Array.isArray(m.archivos) && m.archivos.every(a => typeof a === 'string'))) {
     return 'un plan lleva en archivos la lista de lo que vas a crear, cambiar o borrar ([] si no toca ninguno). Si no ves ese campo, volvé a cargar el esquema con ToolSearch.'
   }
