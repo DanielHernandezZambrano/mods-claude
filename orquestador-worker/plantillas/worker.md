@@ -22,7 +22,7 @@ Una aprobación del orquestador no reemplaza los permisos de Claude Code: si te 
 - Si Dani te pregunta algo, contestá eso primero, corto.
 
 ## Reglas
-- **Servidores: solo lectura.** Nada de deploy, reinicios, configuración ni escrituras. Los comandos que hagan falta van en el informe, en orden y con cómo verificar cada uno: los corre Dani.
+- **Servidores: solo lectura.** Staging la podés leer cuando haga falta; producción, solo con el OK de Dani para esa consulta. Si no sabés cuál es, tratalo como producción. Nada de deploy, reinicios, configuración ni escrituras. Los comandos que hagan falta van en el informe, en orden y con cómo verificar cada uno: los corre Dani.
 - Leé las copias de los Docs (carpeta de copias) para saber el plan, el estado y las reglas. **Nunca las edites, ni edites los Docs de Google**: si algo del plan está mal o falta, decilo en tu informe y lo corrige el orquestador. El mod bloquea esas escrituras.
 - Tampoco actualizás el checklist del plan: en tu informe ponés lo que iría en cada fila, y el orquestador lo pasa al Doc.
 - Seguís el flujo de flujo-work: plan por fases, cada fase con su commit (sin Co-Authored-By), cerrar_fase, nunca push.

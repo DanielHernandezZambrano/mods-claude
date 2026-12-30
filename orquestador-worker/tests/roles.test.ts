@@ -196,3 +196,25 @@ test('seCompacto: el contexto cae a menos de la mitad del máximo', () => {
   expect(seCompacto(50_000, 0)).toBe(false)
   expect(seCompacto(0, 1_000)).toBe(false)
 })
+
+test('si cambió la plantilla del rol, una sesión abierta recibe las reglas nuevas una vez; si no se puede leer, no cambia nada', async ($, on) => {
+  const viejo = { rol: 'worker', root: ROOT, copias: 'docs', proyecto: 'p', prompt: 'REGLAS VIEJAS\n/.claude/equipo.md: no sabés', inyectado: true }
+  mock.store(on, { 'rol:s1': viejo, 'rol:s2': viejo })
+  mock.env(on, { HOME: '/h' })
+  let id = 's1'
+  let hay = false
+  on('session.id', () => ({ value: id }))
+  on('session.cwd', () => ({ value: ROOT }))
+  on('session.usage', () => ({ value: { startedAt: 0, context: { tokens: 50_000, window: 400_000 }, rateLimits: [] } }) as never)
+  on('fs.read', (_$, e) => {
+    if (hay && String((e as unknown as { path: string }).path).endsWith('/plantillas/worker.md')) return { value: 'REGLAS NUEVAS' } as never
+    throw new Error('ENOENT')
+  })
+  on('tool.call', () => ({ result: 'ok' }) as never)
+  const leer = async () => (((await $.tool.call({ tool: 'Read', file_path: '/x' } as never)) as { context?: string[] }).context ?? []).join('\n')
+  expect(await leer()).toBe('')
+  id = 's2'
+  hay = true
+  expect(await leer()).toMatch(/REGLAS NUEVAS/)
+  expect(await leer()).toBe('')
+})

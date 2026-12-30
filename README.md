@@ -64,7 +64,7 @@ Salvaguardas que aplica el mod, sin depender de que Claude obedezca:
 - **`/canal`:** los últimos movimientos, qué decidió la persona en cada plan aprobado y qué resolvió el orquestador sin preguntarle.
 - **`/pausa` y `/seguir`:** frenan y reanudan a las dos sesiones desde cualquiera de ellas. En pausa solo pueden leer y contestar.
 
-Las decisiones de negocio y funcionalidad, el push, el merge y los comandos que cambian algo en un servidor quedan para la persona. Los dos roles tienen bloqueados `ssh` que escribe, `scp`/`rsync` hacia afuera y `aws` que no sea consulta (por patrones: ayuda, pero no es una garantía). Después de un `/clear` hay que volver a correr el comando del rol.
+Las decisiones de negocio y funcionalidad, el push, el merge y los comandos que cambian algo en un servidor quedan para la persona. Staging la pueden leer los dos roles; producción, solo el worker y con el OK de la persona (es una regla, no un bloqueo). Los dos roles tienen bloqueados `ssh` que escribe, `scp`/`rsync` hacia afuera y `aws` que no sea consulta (por patrones: ayuda, pero no es una garantía). Después de un `/clear` hay que volver a correr el comando del rol.
 
 Sin ningún comando la sesión es «normal»: sin rol, con el protocolo de flujo-work.
 

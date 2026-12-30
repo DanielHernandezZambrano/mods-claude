@@ -74,12 +74,47 @@ export function sinTextos(comando: string): string {
   return comando.replace(cuerpo, (todo: string, abre: string, comilla: string, _fin: string, texto: string, cierra: string) => (!comilla && /\$\(|`/.test(texto) ? todo : abre + cierra))
 }
 
+// Comandos cuyos textos entre comillas no se ejecutan: buscadores, y los mensajes o filtros de git
+const SOLO_TEXTO = /^\s*(?:\w+=\S*\s+)*(?:(?:[efz]?grep|rg|ug|ugrep|ag|ack)|git\s+(?:-C\s+\S+\s+)?(?:grep|log|commit))\s/
+
+/**
+ * El comando sin lo que busca un grep o dice un mensaje de commit: `grep "pull|git push" x` no pushea.
+ * Ante algo que no sabe leer (un heredoc, `$'...'`, comillas sin cerrar) lo devuelve entero.
+ */
+export function sinBusquedas(comando: string): string {
+  if (/<<|\$'/.test(comando)) return comando
+  let salida = ''
+  let simple = ''
+  for (let i = 0; i < comando.length; i++) {
+    const c = comando[i]!
+    let tramo = c
+    if (c === '\\') tramo = comando.slice(i, i + 2)
+    else if (c === '#' && /(?:^|\s)$/.test(simple)) tramo = /^[^\n]*/.exec(comando.slice(i))![0]
+    else if (c === "'" || c === '"') {
+      const m = (c === "'" ? /^'[^']*'/ : /^"(?:\\[\s\S]|[^"\\])*"/).exec(comando.slice(i))
+      if (!m) return comando
+      tramo = m[0]
+      // Entre comillas dobles, $(...) y `...` sí se ejecutan
+      if (SOLO_TEXTO.test(simple) && (c === "'" || !/\$\(|`/.test(tramo))) {
+        salida += c + c
+        simple += c + c
+        i += tramo.length - 1
+        continue
+      }
+    }
+    salida += tramo
+    simple = tramo.length === 1 && /[;&|(){}\n]/.test(c) ? '' : simple + tramo
+    i += tramo.length - 1
+  }
+  return salida
+}
+
 /**
  * `git push` en cualquier parte del comando (también `git -C <ruta> push`), un alias de git que pushea,
  * o un `gh` que escribe en el remoto (pr create/merge, repo sync, release create, repo create --push).
  */
 export function esPush(completo: string, aliases: readonly string[] = []): boolean {
-  const comando = sinTextos(completo)
+  const comando = sinBusquedas(sinTextos(completo))
   const subcomandos = ['push', ...aliases.map(a => a.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'))].join('|')
   return new RegExp(GIT + '(?:' + subcomandos + String.raw`)(?![\w-])`).test(comando) || new RegExp(GH_REMOTO).test(comando)
 }
@@ -217,6 +252,15 @@ export function pasosDeCierre(rol: string): string {
   ].join('\n')
 }
 
+/** Cambia cuando cambia el texto de alguna regla: así una regla nueva llega a las sesiones ya abiertas. */
+const HUELLA = huella(RULES + RULES_SIN_GIT + DOCUMENTAR)
+
+function huella(texto: string): string {
+  let h = 5381
+  for (let i = 0; i < texto.length; i++) h = ((h * 33) ^ texto.charCodeAt(i)) >>> 0
+  return h.toString(36)
+}
+
 const SIN_PLAN =
   'flujo-work: todavía no hay un plan aprobado. Entrá en modo plan (EnterPlanMode), investigá y presentá el plan por fases con ExitPlanMode. Si Dani ya lo aprobó a mano, que corra /plan-ok.'
 
@@ -232,6 +276,15 @@ let cierreEnMemoria: Pick<State, 'ultimoCierre' | 'desde' | 'cerrados'> | undefi
 
 async function sessionKey($: EngineInterface): Promise<string> {
   return 'ses:' + (await $.session.id())
+}
+
+// Qué versión de las reglas tiene la sesión. En su propia clave, para no pisar el estado desde otra herramienta
+async function claveReglas($: EngineInterface): Promise<string> {
+  return 'reglas:' + (await $.session.id())
+}
+
+async function reglasViejas($: EngineInterface): Promise<boolean> {
+  return (await $.store.get(await claveReglas($))) !== HUELLA
 }
 
 async function load($: EngineInterface): Promise<State> {
@@ -384,8 +437,8 @@ async function verificarCierre($: EngineInterface, repo: string, s: State, sinCo
   const corto = (sha: string) => sha.slice(0, 7)
   let shas: string[]
   if (commit) {
-    // Lo que no parece un sha no llega a git: podría ser una opción
-    const linea = /^[0-9a-f]{7,40}$/i.test(commit) ? await sh($, ['git', '-C', root, 'show', '-s', '--format=%H %ct', commit + '^{commit}']) : ''
+    // Solo un sha o HEAD~n: otra cosa no llega a git, podría ser una opción
+    const linea = /^(?:[0-9a-f]{7,40}|HEAD(?:[~^]\d*)*)$/i.test(commit) ? await sh($, ['git', '-C', root, 'show', '-s', '--format=%H %ct', commit + '^{commit}']) : ''
     if (!linea) return { ok: false, motivo: 'no encuentro el commit ' + commit + ' en ' + root + '. Pasá el sha que devolvió git commit.' }
     const sha = linea.split(' ')[0]!
     if (s.cerrados.includes(sha)) return { ok: false, motivo: 'el commit ' + corto(sha) + ' ya cerró otra fase.' }
@@ -436,7 +489,7 @@ export const register: Register = on => {
           fase: { type: 'string', description: 'Número o nombre corto de la fase, como "F2"' },
           resumen: { type: 'string', description: 'Qué se hizo, cómo se validó y el título del commit, en una o dos líneas' },
           repo: { type: 'string', description: 'Ruta absoluta del repo donde se commiteó, si no es el de la sesión' },
-          commit: { type: 'string', description: 'El sha del commit de esta fase. Hace falta si después commiteaste otra: sin esto se anotan todos los que no cerraron una fase' },
+          commit: { type: 'string', description: 'El sha del commit de esta fase, o HEAD~n. Hace falta si después commiteaste otra: sin esto se anotan todos los que no cerraron una fase' },
           sin_commit: { type: 'string', description: 'Solo si la fase no lleva commit (por ejemplo, el cambio está fuera de git): el motivo' },
         },
         required: ['fase', 'resumen'],
@@ -470,7 +523,7 @@ export const register: Register = on => {
     const origen = e.origin as { kind: string; name?: string }
     const delCanal = delOrquestador(origen, e.text)
     let text = e.text
-    if (!e.command && (delCanal || cuentaParaProtocolo(origen)) && esCierre(e.text, delCanal || origen.kind === 'plugin')) {
+    if (!e.command && (delCanal || origen.kind === 'bridge' || cuentaParaProtocolo(origen)) && esCierre(e.text, delCanal || origen.kind === 'plugin')) {
       const pasos = pasosDeCierre(await rolDeSesion($))
       // Un mensaje que entra con el turno en curso no siempre trae el context: ahí va en el texto
       if (delCanal && e.turnId) text += '\n\n' + pasos
@@ -484,7 +537,8 @@ export const register: Register = on => {
       }
       // Mide siempre, también la primera vez: el máximo tiene que quedar anotado
       const cayo = await huboCompactacion($)
-      if (cayo || !s.reglasEnviadas) {
+      if (cayo || !s.reglasEnviadas || (await reglasViejas($))) {
+        await $.store.set(await claveReglas($), HUELLA)
         context.push(...(await reglasDeSesion($, conProtocolo)))
         s.reglasEnviadas = conReglas = true
       }
@@ -502,7 +556,10 @@ export const register: Register = on => {
     const r = await next(e)
     if (e.agentId || r.deny) return r
     const s = await load($)
-    if (s.disabled || !s.reglasEnviadas || !(await huboCompactacion($))) return r
+    if (s.disabled || !s.reglasEnviadas) return r
+    const cayo = await huboCompactacion($)
+    if (!cayo && !(await reglasViejas($))) return r
+    await $.store.set(await claveReglas($), HUELLA)
     return { ...r, context: [...(r.context ?? []), ...(await reglasDeSesion($, !sinProtocolo(await rolDeSesion($))))] }
   })
 

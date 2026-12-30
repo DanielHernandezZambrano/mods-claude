@@ -577,6 +577,25 @@ const HERRAMIENTAS = [
   },
 ]
 
+// Sesiones que ya compararon sus reglas con las de la versión cargada: al recargarse el mod vuelve a cero
+const alDia = new Set<string>()
+
+/** Si cambió la plantilla del rol o la config del repo, arma las reglas de nuevo y las deja para mandar. */
+async function actualizarReglas($: EngineInterface, s: Estado): Promise<Estado> {
+  const id = await $.session.id()
+  if (!s.rol || alDia.has(id)) return s
+  alDia.add(id)
+  const plantilla = await leer($, $.plugin.root + '/plantillas/' + s.rol + '.md')
+  const md = await leer($, s.root + '/.claude/equipo.md')
+  // Sin poder leerlas no se toca nada: mejor las que ya tiene que unas incompletas
+  if (plantilla === null || (md === null && !s.prompt.includes('/.claude/equipo.md: no sabés'))) return s
+  const prompt = armarPrompt(s.rol, plantilla, md === null ? null : parseEquipo(md), s.root)
+  if (prompt === s.prompt) return s
+  const nuevo = { ...s, prompt, inyectado: false }
+  await guardar($, nuevo)
+  return nuevo
+}
+
 async function activar($: EngineInterface, rol: Rol, mensaje: string, escritoPorDani: boolean) {
   const root = await repoRoot($)
   const md = await leer($, root + '/.claude/equipo.md')
@@ -691,7 +710,7 @@ export const register: Register = on => {
   // con lo primero que pase: un prompt, acá, o el resultado de una herramienta, más abajo. Un mensaje que
   // llega con la sesión trabajando no alcanza: entra al turno en curso y no siempre trae el context.
   on('prompt.submit', async ($, e, next) => {
-    const s = await cargar($)
+    const s = await actualizarReglas($, await cargar($))
     if (!s.rol || e.command) return next(e)
     if (esDani(e.origin)) await anotarDichos($, s, [e.text])
     mostrarEstado($, s, await enPausa($, await $.session.id()))
@@ -717,10 +736,13 @@ export const register: Register = on => {
     if (motivo) return { deny: motivo }
     const r = await next(e)
     // Un subagente tiene su propio contexto, y un rechazo no puede llevar las reglas: van con la próxima
-    if (e.agentId || r.deny || !s.inyectado || !(await huboCompactacion($))) return r
-    // El rol pudo cambiar mientras corría la herramienta
-    const { rol, prompt } = await cargar($)
-    return rol ? { ...r, context: [...(r.context ?? []), prompt] } : r
+    if (e.agentId || r.deny) return r
+    // Se lee de nuevo: el rol pudo cambiar mientras corría la herramienta
+    const ahora = await actualizarReglas($, await cargar($))
+    const cayo = await huboCompactacion($)
+    if (!ahora.rol || (ahora.inyectado && !cayo)) return r
+    if (!ahora.inyectado) await guardar($, { ...ahora, inyectado: true })
+    return { ...r, context: [...(r.context ?? []), ahora.prompt] }
   })
 
   // Las respuestas de Dani a las preguntas también son sus palabras

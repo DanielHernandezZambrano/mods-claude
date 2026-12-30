@@ -104,6 +104,17 @@ test('esPush: escribir unas instrucciones con git push no es pushear; correrlas 
   ]) expect([c, esPush(c)]).toEqual([c, true])
 })
 
+test('esPush: buscar «git push» o nombrarlo en un commit no es pushear', () => {
+  for (const c of [
+    'grep -E "pull|git push" notas.md', "grep -n 'merge|git push' x.md", 'LC_ALL=C rg "a|git push" .', 'cd x && grep -rn "(git push)" . | head', 'git commit -m "docs: (git push) lo hace la persona"',
+    'git -C ../wt log --grep "x; git push"', "grep 'a' x # no es git push", 'git grep "a|gh pr create"',
+  ]) expect([c, esPush(c)]).toEqual([c, false])
+  for (const c of [
+    'grep "x" a; git push', 'grep "a|b" x && git push', 'grep "$(git push)" x', 'bash -c "x; grep a" ; git push "origin"', "bash -c 'ls; git push'", 'echo "a" | grep "a" | git push',
+    "grep 'sin cerrar x; git push", "grep $'a\\'' x; git push '", 'git commit -m "x" && git push', 'git commit -m "x"\ngit push', "grep \\' x; git push; echo \\'",
+  ]) expect([c, esPush(c)]).toEqual([c, true])
+})
+
 test('esPush y commitConCoautor reconocen el comando git', () => {
   expect(esPush('git push')).toBe(true)
   expect(esPush('git add a && git push origin main')).toBe(true)
@@ -148,7 +159,7 @@ test('flujo completo: protocolo, plan, commit propio, sin push ni Co-Authored-By
       : argv.includes('sesiones') ? 'sesiones/2026-10-02.md'
       : argv.includes('Proyectos') ? '/home/dani-h/ob_mint/Proyectos/Devos_App.md'
       : argv.includes('--get-regexp') ? 'alias.p push\nalias.st status'
-      : argv.includes(' show -s ') ? (commit.split('\n').find(l => l.startsWith(argv.split(' ').pop()!.replace('^{commit}', ''))) ?? '')
+      : argv.includes(' show -s ') ? (ref => /^HEAD~\d$/.test(ref) ? commit.split('\n')[Number(ref.slice(5))]! : (commit.split('\n').find(l => l.startsWith(ref)) ?? ''))(argv.split(' ').pop()!.replace('^{commit}', ''))
       : argv.includes(' log -50') ? commit
       : argv.includes('--porcelain') ? sucio
       : ''
@@ -237,6 +248,10 @@ test('flujo completo: protocolo, plan, commit propio, sin push ni Co-Authored-By
   expect((await cerrar({ fase: 'F6' })).deny).toMatch(/F6 sin cerrar/)
   // una fase con varios commits los anota todos
   commit = '5555555 1024\n4444444 1023\n' + commit
+  // HEAD~n se resuelve en git; una rama o algo raro, no
+  expect((await cerrar({ fase: 'F6', commit: 'HEAD~1;x' })).deny).toMatch(/no encuentro el commit/)
+  expect((await cerrar({ fase: 'F6', commit: 'main' })).deny).toMatch(/no encuentro el commit/)
+  expect((await cerrar({ fase: 'F6', commit: 'HEAD~4' })).deny).toMatch(/def5678 ya cerró otra fase/)
   expect(String((await cerrar({ fase: 'F6' })).result)).toMatch(/F6 registrada \(commits 4444444, 5555555\)/)
 
   // Con /sin-protocolo el push pasa, el Co-Authored-By sigue rechazado
@@ -292,9 +307,23 @@ test('el cierre que avisa el orquestador le trae al worker su lista, esté quiet
   expect(trabajando.text.startsWith(CIERRE)).toBe(true)
   expect(trabajando.text).toMatch(LISTA)
   expect(trabajando.context).not.toMatch(LISTA)
+  // Dani desde el celular (Remote Control)
+  expect((await mandar('cerramos por hoy', { origin: { kind: 'bridge' } })).context).toMatch(LISTA)
   // otro mensaje del canal, o la marca desde una sesión cualquiera, no
   expect((await mandar('[orquestador → worker] PEDIDO · F2\n\nseguí')).context).not.toMatch(LISTA)
   expect((await mandar('CIERRE DE SESIÓN')).context).not.toMatch(LISTA)
+})
+
+test('una sesión abierta con reglas de otra versión recibe las nuevas con la próxima herramienta, una vez', async ($, on) => {
+  mock.store(on, { 'ses:s': { started: true, reglasEnviadas: true }, 'reglas:s': 'vieja' })
+  on('session.id', () => ({ value: 's' }))
+  on('session.cwd', () => ({ value: '/r' }))
+  on('session.usage', () => ({ value: { startedAt: 0, context: { tokens: 50_000, window: 400_000 }, rateLimits: [] } }) as never)
+  on('process.run', () => ({ value: { exitCode: 0, stdout: '/r', stderr: '', isStdoutTruncated: false, isStderrTruncated: false } }))
+  on('tool.call', () => ({ result: 'ok' }) as never)
+  const leer = async () => (((await $.tool.call({ tool: 'Read', file_path: '/x' } as never)) as { context?: string[] }).context ?? []).join('\n')
+  expect(await leer()).toMatch(/con DOS -m[\s\S]*Documentar y cerrar/)
+  expect(await leer()).toBe('')
 })
 
 test('sinProtocolo: orquestador y sin-rol se saltean el flujo; worker y normal no', () => {
