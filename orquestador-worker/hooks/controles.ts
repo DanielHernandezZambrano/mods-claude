@@ -148,10 +148,21 @@ export function parseRamas(texto: string): Record<string, string> {
   }))
 }
 
+/** De qué otro paso es una rama, por el ID que lleva en el nombre. Si lleva el del paso que se informa, de ninguno. */
+export function pasoDeRama(rama: string, paso: string, otros: readonly string[]): string | undefined {
+  const lleva = (id: string) => {
+    const i = id.trim().toLowerCase()
+    return /\d/.test(i) && ('-' + rama.toLowerCase().replace(/[^a-z0-9.]+/g, '-') + '-').includes('-' + i.replace(/[^a-z0-9.]+/g, '-') + '-')
+  }
+  return lleva(paso) ? undefined : otros.find(o => o !== paso && lleva(o))
+}
+
 /** El bloque que el mod antepone al informe: lo ve el orquestador aunque el worker no lo cuente. */
-export function controlDeArchivos(plan: readonly string[], ramas: readonly Rama[], sueltos: readonly string[]): string {
+export function controlDeArchivos(plan: readonly string[], todas: readonly Rama[], sueltos: readonly string[], ajena: (rama: string) => string | undefined = () => undefined): string {
+  const ramas = todas.filter(r => !ajena(r.rama))
   const fuera = fueraDelPlan(plan, ramas)
   const lineas = ['CONTROL DEL MOD (sale de git, no del worker):']
+  for (const r of todas) if (ajena(r.rama)) lineas.push('- ' + r.rama + ' es de otro paso (' + ajena(r.rama) + '): ' + r.archivos.length + ' archivos con cambios que no comparé con este plan.')
   if (!ramas.length) lineas.push('- No hay commits nuevos desde que mandó el plan.')
   else if (!fuera.length) lineas.push('- Commits en ' + ramas.map(r => r.rama).join(', ') + ': todos los archivos estaban en el plan.')
   const amplias = entradasAmplias(plan)

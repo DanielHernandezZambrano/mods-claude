@@ -1,5 +1,5 @@
 import { expect, test } from 'claude-code/testing'
-import { citaEnganosa, citasFalsas, citaVerificada, controlDeArchivos, docSinFirmados, entradasAmplias, fueraDelPlan, respuestasDe, sumarDicho } from '../hooks/controles.ts'
+import { citaEnganosa, citasFalsas, citaVerificada, controlDeArchivos, docSinFirmados, entradasAmplias, fueraDelPlan, pasoDeRama, respuestasDe, sumarDicho } from '../hooks/controles.ts'
 
 test('citaVerificada: textual sí, reformulado o recortado engañoso no', () => {
   const d = ['Paso F1: quiero que los clientes frecuentes tengan un descuento.\nCero vale, y no hay más decisiones', '5%', 'dale']
@@ -52,6 +52,17 @@ test('fueraDelPlan: archivo, carpeta y patrón; la bitácora siempre vale', () =
   expect(fueraDelPlan(['a.py', 'tests/*.py'], r(['aa.py', 'tests/x/y.py', 'b.py', 'b.py']))).toEqual([{ rama: 'f1', archivos: ['aa.py', 'tests/x/y.py', 'b.py'] }])
   expect(controlDeArchivos(['a.py'], [], [])).toMatch(/No hay commits nuevos/)
   expect(controlDeArchivos(['a.py'], r(['a.py']), [])).toMatch(/todos los archivos estaban en el plan/)
+})
+
+test('la rama de otro paso no se compara con este plan, pero se nombra', () => {
+  expect(pasoDeRama('f1-p28-mail', 'F1-P27', ['F1-P2', 'F1-P28'])).toBe('F1-P28')
+  expect(pasoDeRama('feat/f1-p27-x', 'F1-P27', ['F1-P28'])).toBe(undefined)
+  expect(pasoDeRama('f1-p27-con-f1-p28', 'F1-P27', ['F1-P28'])).toBe(undefined)
+  expect(pasoDeRama('arreglos', 'F1-P27', ['F1-P28', 'arreglos', ''])).toBe(undefined)
+  const c = controlDeArchivos(['a.py'], [{ rama: 'f1-p28-mail', archivos: ['b.py'] }, { rama: 'f1-p27', archivos: ['a.py', 'c.py'] }], [], r => pasoDeRama(r, 'F1-P27', ['F1-P28']))
+  expect(c).toContain('f1-p28-mail es de otro paso (F1-P28): 1 archivos')
+  expect(c).toContain('FUERA DEL PLAN en f1-p27: c.py')
+  expect(c).not.toContain('b.py')
 })
 
 test('en el Doc, contar cómo es hoy no cambia la decisión; una excepción sí', () => {

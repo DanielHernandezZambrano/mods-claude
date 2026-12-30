@@ -4,7 +4,7 @@ import { TIPOS, llevaPedido, agregadoInvalido, aprobacionInvalida, armarMensaje,
 import { empezarAMedir, huboCompactacion } from './contexto.ts'
 import { destinosBash, normalizarRuta } from './bash.ts'
 import type { Aprobacion, Ficha, Mensaje, Par, Permiso } from './canal.ts'
-import { citaVerificada, citasFalsas, controlDeArchivos, parseRamas, permitidaEnPausa, respuestasDe, sumarDicho, ultimosDichos } from './controles.ts'
+import { citaVerificada, citasFalsas, controlDeArchivos, parseRamas, pasoDeRama, permitidaEnPausa, respuestasDe, sumarDicho, ultimosDichos } from './controles.ts'
 import type { Rama } from './controles.ts'
 import { enCola, resumir, soltarFrenados, sumarCorreccion, sumarEntrada, trabado, verPuntos, verRegistro } from './seguimiento.ts'
 import type { Entrada, Punto, Viva } from './seguimiento.ts'
@@ -323,7 +323,7 @@ async function ramasDe($: EngineInterface, root: string): Promise<Record<string,
 }
 
 /** Compara con git lo que se tocó desde que el worker mandó el plan. Vacío si no hay con qué comparar. */
-async function control($: EngineInterface, s: Estado, permiso: Permiso | null): Promise<string | undefined> {
+async function control($: EngineInterface, s: Estado, permiso: Permiso | null, paso: string): Promise<string | undefined> {
   if (!permiso?.archivos || !permiso.ramas) return undefined
   const antes = permiso.ramas
   const ahora = await ramasDe($, s.root)
@@ -351,7 +351,8 @@ async function control($: EngineInterface, s: Estado, permiso: Permiso | null): 
       if (archivo && !(archivo + '/').startsWith(s.copias + '/')) sueltos.push((dir === s.root ? '' : dir + '/') + archivo)
     }
   }
-  return controlDeArchivos(permiso.archivos, ramas, sueltos)
+  const otros = [...new Set((await leerRegistro($, s.root)).map(e => e.paso))]
+  return controlDeArchivos(permiso.archivos, ramas, sueltos, rama => pasoDeRama(rama, paso, otros))
 }
 
 // --- pausa ---------------------------------------------------------------
@@ -478,7 +479,7 @@ async function enviar($: EngineInterface, s: Estado, m: Mensaje): Promise<{ deny
   const deOtro = mio?.archivos && !corregido && mio.paso !== undefined && mio.paso !== paso
   const revision = m.tipo !== 'informe' ? undefined : deOtro
     ? 'CONTROL DEL MOD: no comparé archivos, porque el plan que tiene el worker es de ' + mio!.paso + ' y este informe es de ' + paso + '. Si este paso cambió algo, miralo en git.'
-    : await control($, s, corregido ? conCorreccion(mio!) : mio)
+    : await control($, s, corregido ? conCorreccion(mio!) : mio, paso)
   const fallo = await mandar($, par.sesion, armarMensaje(rol, m, planId, revision, esAgregado))
   if (fallo) {
     for (const d of deshacer) await d()
