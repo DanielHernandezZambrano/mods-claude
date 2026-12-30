@@ -1,4 +1,5 @@
 import type { EngineInterface, Register } from 'claude-code'
+import { scriptProhibido } from './scripts.ts'
 import { TIPOS, agregadoInvalido, aprobacionInvalida, armarMensaje, elegirPar, mensajeInvalido, otroRol, parseLineas, sumarArchivos, tocaServidor, archivosDeCorreccion, conCorreccion, habilitarCorreccion, SIN_PERMISO } from './canal.ts'
 import { empezarAMedir, huboCompactacion } from './contexto.ts'
 import { destinosBash, normalizarRuta } from './bash.ts'
@@ -735,6 +736,10 @@ export const register: Register = on => {
     }
     const motivo = bloqueo(s.rol, e as unknown as Llamada, s.root, await $.session.cwd(), s.copias, (await $.env.get('HOME')) ?? '')
     if (motivo) return { deny: motivo }
+    if (e.tool === 'Bash') {
+      const malo = await scriptProhibido(String((e as unknown as Llamada).command ?? ''), await $.session.cwd(), (await $.env.get('HOME')) ?? '', p => leer($, p))
+      if (malo) return { deny: 'orquestador-worker: ' + malo }
+    }
     const r = await next(e)
     // Un subagente tiene su propio contexto, y un rechazo no puede llevar las reglas: van con la próxima
     if (e.agentId || r.deny) return r

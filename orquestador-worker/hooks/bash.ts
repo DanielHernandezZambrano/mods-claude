@@ -16,8 +16,26 @@ export type Destino = {
   exacta: boolean
 }
 
-type Entorno = { cwd: string; home: string; vars: Map<string, string> }
-type Palabra = { texto: string; crudo: string }
+export type Palabra = { texto: string; crudo: string }
+
+/** Un comando simple tal como corre, sin asignaciones ni prefijos (`sudo`, `timeout`…). */
+export type Corrida = {
+  palabras: Palabra[]
+  cwd: string
+  /** Archivo que recibe con `<` */
+  entrada?: Destino
+  /** Texto que recibe por un heredoc o `<<<` */
+  texto?: string
+  /** Lo que escribe: redirecciones y operandos */
+  escribe: Destino[]
+  /** Agrega con `>>` en vez de pisar */
+  suma: boolean
+  /** Los comandos que le mandan su salida por `|` */
+  tubo?: Corrida[]
+}
+
+type Entorno = { cwd: string; home: string; vars: Map<string, string>; corridas?: Corrida[]; heredocs?: string[] }
+type Redir = Pick<Corrida, 'entrada' | 'texto' | 'escribe' | 'suma' | 'tubo'>
 
 /** Absoluta y sin `.`, `..` ni barras repetidas. */
 export function normalizarRuta(path: string): string {
@@ -99,7 +117,7 @@ const ASIGNA = /^([A-Za-z_]\w*)(\+?)=/
 const PREFIJO = new Set(['sudo', 'env', 'command', 'nohup', 'time', 'exec', 'do', 'then', 'else', 'elif', 'if', 'while', 'until', '!', '{'])
 
 /** Corre un comando simple ya partido: cambia el entorno si es una asignación o un cd, y suma lo que escribe. */
-function ejecutar(palabras: Palabra[], env: Entorno, salida: Destino[]) {
+function ejecutar(palabras: Palabra[], env: Entorno, salida: Destino[], redir: Redir) {
   let ws = palabras
   const asignadas: Palabra[] = []
   for (;;) {
@@ -128,7 +146,9 @@ function ejecutar(palabras: Palabra[], env: Entorno, salida: Destino[]) {
     return
   }
   if (cmd === 'popd') { env.cwd = DESC; return }
-  for (const p of operandos(ws)) salida.push(resolver(p, env.cwd))
+  const tocados = operandos(ws).map(p => resolver(p, env.cwd))
+  salida.push(...tocados)
+  env.corridas?.push({ ...redir, palabras: ws, cwd: env.cwd, escribe: [...redir.escribe, ...tocados] })
 }
 
 function recorrer(s: string, env: Entorno, salida: Destino[]) {
@@ -140,20 +160,45 @@ function recorrer(s: string, env: Entorno, salida: Destino[]) {
   let abierta = false
   // Qué es la próxima palabra: el destino de una redirección, algo que se lee, o parte del comando
   let redir: 'escribe' | 'lee' | '' = ''
+  let op = ''
+  const nueva = (): Redir => ({ escribe: [], suma: false })
+  let actual = nueva()
+  // Dónde empieza, en env.corridas, lo que un `|` le pasa al comando siguiente
+  const cuantas = () => env.corridas?.length ?? 0
+  let inicio = cuantas()
+  let tubo = false
+  const bloques: number[] = []
 
   const terminar = () => {
     if (!abierta) return
     const p = { texto, crudo }
     texto = crudo = ''
     abierta = false
-    if (redir === 'escribe') salida.push(resolver(p, env.cwd))
-    else if (!redir) palabras.push(p)
+    if (redir === 'escribe') {
+      const d = resolver(p, env.cwd)
+      salida.push(d)
+      actual.escribe.push(d)
+      actual.suma ||= op.includes('>>')
+    } else if (redir === 'lee') {
+      if (op === '<' || op === '<>') actual.entrada = resolver(p, env.cwd)
+      else if (op === '<<<') actual.texto = p.texto
+      else actual.texto = env.heredocs?.[Number(/^HD__(\d+)$/.exec(p.texto)?.[1] ?? -1)]
+    }
+    else palabras.push(p)
     redir = ''
   }
   const cerrar = () => {
     terminar()
     redir = ''
-    if (palabras.length) ejecutar(palabras, env, salida)
+    if (palabras.length) {
+      const primera = palabras[0]!.crudo
+      if (/^(?:\{|for|while|until|if|case)$/.test(primera)) bloques.push(inicio)
+      if (tubo) actual.tubo = env.corridas?.slice(inicio)
+      if (/^(?:\}|done|fi|esac)$/.test(primera)) inicio = bloques.pop() ?? inicio
+      else ejecutar(palabras, env, salida, actual)
+      tubo = false
+    }
+    actual = nueva()
     palabras = []
   }
   const sumar = (valor: string, escrito: string) => {
@@ -182,6 +227,9 @@ function recorrer(s: string, env: Entorno, salida: Destino[]) {
       const fin = cierre(s, i + 2)
       const dentro = s.slice(i + 2, fin)
       recorrer(dentro, copia(), salida)
+      // La carpeta del propio script, si se sabe cuál es
+      const propio = /^\s*dirname\s+(?:--\s+)?"?\$(?:0|\{0\}|\{?BASH_SOURCE(?:\[0\])?\}?)"?\s*$/.test(dentro) ? env.vars.get('0') : undefined
+      if (propio) return suma(propio.slice(0, propio.lastIndexOf('/')) || '/', fin + 1)
       return suma(dentro.trim() === 'pwd' ? env.cwd : /^\s*mktemp(?:\s+-[dqu]+)*\s*$/.test(dentro) ? '/tmp/' + DESC : DESC, fin + 1)
     }
     const m = /^\$(?:(\w+)|\{(\w+)\})/.exec(s.slice(i))
@@ -233,25 +281,29 @@ function recorrer(s: string, env: Entorno, salida: Destino[]) {
       // `2>`: el número es el descriptor, no una palabra
       if (/^\d+$/.test(crudo)) { texto = crudo = ''; abierta = false }
       terminar()
-      const op = /^(?:&>>?|>>|>\||>&|<<<|<<-?|<>|<&|>|<)/.exec(s.slice(i))![0]
+      op = /^(?:&>>?|>>|>\||>&|<<<|<<-?|<>|<&|>|<)/.exec(s.slice(i))![0]
       i += op.length
       const copiaFd = op.endsWith('&') ? /^\s*(?:\d+-?|-)/.exec(s.slice(i)) : null
       if (copiaFd) i += copiaFd[0].length
       else redir = op.includes('>') ? 'escribe' : 'lee'
     } else if (c === ';' || c === '\n' || c === '|' || c === '&') {
       if (comparando && c !== ';' && c !== '\n') i++
-      else { cerrar(); i++ }
+      else {
+        cerrar()
+        if (c === '|' && s[i + 1] !== '|') { tubo = true; i++ }
+        else { i += s[i + 1] === c && c !== ';' ? 2 : 1; inicio = cuantas(); tubo = false }
+      }
     } else if (c === '(') {
       if (s[i + 1] === '(' && !abierta && !palabras.length) i = cierre(s, i + 1) + 1
       else if (comparando) i++
       // `A=(x y)`: una lista
       else if (/^\w+\+?=$/.test(crudo)) { const fin = cierre(s, i + 1); sumar(DESC, s.slice(i, fin + 1)); i = fin + 1 }
-      else { cerrar(); pila.push(copia()); i++ }
+      else { cerrar(); pila.push(copia()); bloques.push(inicio); i++ }
     } else if (c === ')') {
       if (comparando) { i++; continue }
       cerrar()
       const previo = pila.pop()
-      if (previo) env = previo
+      if (previo) { env = previo; inicio = bloques.pop() ?? inicio }
       i++
     } else { sumar(c, c); i++ }
   }
@@ -268,4 +320,17 @@ export function destinosBash(comando: string, cwd: string, home = ''): Destino[]
   const salida: Destino[] = []
   recorrer(comando.replace(HEREDOC, '<<$2$3'), { cwd: cwd || '/', home, vars: new Map() }, salida)
   return salida
+}
+
+/** Los comandos simples que correría un comando de Bash, en orden. `script` es la ruta del archivo si sale de uno. */
+export function corridasBash(comando: string, cwd: string, home = '', script = ''): Corrida[] {
+  const corridas: Corrida[] = []
+  const heredocs: string[] = []
+  const sinCuerpos = comando.replace(HEREDOC, (todo: string, _c: string, _m: string, resto: string) => {
+    const cuerpo = todo.slice(todo.indexOf('\n') + 1)
+    heredocs.push(cuerpo.slice(0, cuerpo.lastIndexOf('\n')))
+    return '<<HD__' + (heredocs.length - 1) + resto
+  })
+  recorrer(sinCuerpos, { cwd: cwd || '/', home, vars: new Map(script ? [['0', script]] : []), corridas, heredocs }, [])
+  return corridas
 }

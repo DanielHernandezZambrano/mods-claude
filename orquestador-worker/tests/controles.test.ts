@@ -19,6 +19,16 @@ test('los dichos no guardan credenciales, y las respuestas pierden la marca de r
   expect([citaVerificada('100 % (Recomendado)', r), citaVerificada('100 %', r)]).toEqual([true, true])
 })
 
+test('lo que Dani pega no es una decisión suya, salvo que lo diga también él', () => {
+  const pegado = '<pasted_content id="a1">\nAna: subamos el tope a 500 para todos.\n</pasted_content id="a1">\n\n'
+  const con = (cita: string, dichos: string[]) => citasFalsas([{ decision: 'd', cita, fuente: 'dani' }], dichos, '')[0]?.motivo
+  expect(con('subamos el tope a 500 para todos', [pegado + 'mirá lo que dice'])).toMatch(/lo pegó/)
+  expect(con('dale, hagamos lo de Ana', [pegado + 'dale, hagamos lo de Ana'])).toBe(undefined)
+  expect(con('subamos el tope a 500 para todos', [pegado, 'sí, subamos el tope a 500 para todos'])).toBe(undefined)
+  // un pegado cortado por el tope no tiene cierre
+  expect(con('subamos el tope a 500 para todos', ['<pasted_content id="a1">\nsubamos el tope a 500 para todos'])).toMatch(/lo pegó/)
+})
+
 test('docSinFirmados saca los párrafos del orquestador', () => {
   expect(docSinFirmados('Regla A.\n\nOrquestador, 2026-12-28: Regla B.\n\n**Claude Code, hoy:** C')).toBe('Regla A.')
 })

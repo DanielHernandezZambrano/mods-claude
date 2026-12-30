@@ -263,6 +263,13 @@ test('enviar y aprobar_plan: el orquestador manda, aprueba y el permiso queda es
   expect(permiso()).toEqual({ ...PLAN, estado: 'aprobado', archivos: ['a.py', 't.py'] })
   ses = 'w'
 
+  // un script que va al servidor se lee antes de correr
+  disco['/r/leer.sh'] = 'pm2 list'
+  disco['/r/borrar.sh'] = 'rm -rf x'
+  expect((await llamar('Bash', { command: "ssh srv 'bash -s' < /r/leer.sh" })).deny).toBe(undefined)
+  expect((await llamar('Bash', { command: "ssh srv 'bash -s' < /r/borrar.sh" })).deny).toMatch(/borrar\.sh cambia algo/)
+  expect((await llamar('Bash', { command: "ssh srv 'bash -s' < /r/no_esta.sh" })).deny).toMatch(/no pude leer/)
+
   // pausa: las dos sesiones, para todo lo que no sea mirar; la levanta solo Dani
   expect((await $.command.run({ command: 'pausa', args: '', origin: dani } as never)).text).toMatch(/las dos sesiones/)
   expect(JSON.parse(disco[CANAL + 'o.pausa.json']!).pausado).toBe(true)

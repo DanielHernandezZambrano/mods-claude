@@ -161,7 +161,7 @@ export function aprobacionInvalida(a: Aprobacion, permiso: Permiso | null): stri
 
 // --- servidores: los agentes solo leen -----------------------------------
 
-const INICIO = String.raw`(?:^|[;&|(\n]\s*|\b(?:sudo|env|command|timeout\s+\S+)\s+)`
+const INICIO = String.raw`(?:^\s*|[;&|({\n]\s*|\b(?:sudo|env|command|nohup|setsid|exec|do|then|else|if|while|until|nice(?:\s+-n\s*\S+)?|timeout\s+(?:-\S+\s+)*\S+)\s+)(?:\w+=(?:"[^"]*"|'[^']*'|[^\s"'();&|])*[ \t]+)*`
 const VERBO_REMOTO = new RegExp(
   INICIO + '(?:' + [
     String.raw`(?:rm|mv|cp|tee|touch|mkdir|rmdir|ln|chmod|chown|truncate|dd|kill|pkill|killall|reboot|shutdown|certbot|a2ensite|a2dissite|a2enmod)\b`,
@@ -189,7 +189,30 @@ const SCRIPT_ESCRIBE = new RegExp([
   String.raw`(?<!std(?:out|err))\.(?:write|writelines|write_text|write_bytes|unlink|rmdir|mkdir|touch|rename|commit)\s*\(`,
   String.raw`\bopen\([^)\n]*,\s*(?:mode\s*=\s*)?["'][rbt]*[wax+]`,
   String.raw`\b(?:requests|httpx|session|client)\.(?:post|put|patch|delete)\s*\(`,
+  String.raw`\bpg_(?:terminate|cancel)_backend\b|\bsetval\s*\(|\bchild_process\b|\b(?:writeFile|appendFile|unlink|rm|mkdir|rename)Sync\s*\(`,
 ].join('|'), 'i')
+
+const HEREDOC_REMOTO = /([^\n]*)<<-?\s*(['"]?)(\w+)\2([^\n]*)\n([\s\S]*?)\n[ \t]*\3[ \t]*(?=\n|$)/g
+// Comentarios de una línea entera: cuentan lo que hace el script, no lo hacen
+const sinComentarios = (t: string) => t.replace(/^[ \t]*(?:#|--\s).*$/gm, '')
+
+/** Lo primero que cambia algo en un texto que corre en el servidor, o undefined si solo lee. */
+export function loQueEscribe(texto: string, script = false): string | undefined {
+  const codigo = sinComentarios(texto)
+  if (script || INTERPRETE.test(codigo)) {
+    const m = SCRIPT_ESCRIBE.exec(codigo)
+    if (m) return m[0].trim()
+  }
+  if (script) return undefined
+  // El cuerpo de un heredoc de Python o SQL ya se miró arriba: ahí «>» compara
+  const shell = codigo
+    .replace(HEREDOC_REMOTO, (todo: string, antes: string, _c: string, _m: string, resto: string) => (INTERPRETE.test(antes) ? antes + resto : todo))
+    .replace(/\d?>>?\s*(?:\/dev\/null|&\d)/g, '')
+  const verbo = VERBO_REMOTO.exec(shell)
+  if (verbo) return verbo[0].replace(/^[\s;&|({]+/, '').trim()
+  const redir = />[^\n]{0,40}/.exec(shell.replace(/"(?:[^"\\]|\\.)*"|'[^']*'|\[\[[^\n]*?\]\]|\(\([^\n]*?\)\)/g, ''))
+  return redir?.[0].trim()
+}
 
 type Remoto = { texto: string; script?: boolean }
 
@@ -206,14 +229,15 @@ function remotos(comando: string): Remoto[] {
       const fin = new RegExp('^[ \\t]*' + marca[2] + '[ \\t]*$', 'm').exec(cuerpo)
       salida.push({ texto: fin ? cuerpo.slice(0, fin.index) : cuerpo, script: INTERPRETE.test(resto.slice(0, marca.index)) })
     }
-    const comillas = [...linea.matchAll(/"((?:[^"\\]|\\.)*)"|'([^']*)'/g)].map(q => q[1] ?? q[2] ?? '')
+    const comillas = [...linea.matchAll(/"((?:[^"\\]|\\.)*)"|'([^']*)'/g)].map(q => q[1]?.replace(/\\(["\\$`])/g, '$1') ?? q[2] ?? '')
     if (comillas.length) salida.push(...comillas.map(texto => ({ texto })))
     else {
       // host = primera palabra que no es opción (ni el valor de una)
       const t = linea.trim().split(/\s+/)
       let i = 0
       while (i < t.length && t[i]!.startsWith('-')) i += /^-[bcDEeFIiJLlmOopQRSWw]$/.test(t[i]!) ? 2 : 1
-      salida.push({ texto: t.slice(i + 1).join(' ') })
+      // Sin comillas, una redirección es de esta máquina
+      salida.push({ texto: t.slice(i + 1).join(' ').replace(/\d?>>?\s*\S*/g, '') })
     }
   }
   return salida
@@ -225,10 +249,7 @@ function remotos(comando: string): Remoto[] {
  */
 export function tocaServidor(comando: string): boolean {
   for (const r of remotos(comando)) {
-    if ((r.script || INTERPRETE.test(r.texto)) && SCRIPT_ESCRIBE.test(r.texto)) return true
-    if (r.script) continue
-    const limpio = r.texto.replace(/\d?>>?\s*(?:\/dev\/null|&\d)/g, '')
-    if (VERBO_REMOTO.test(limpio) || />/.test(limpio.replace(/"[^"]*"|'[^']*'/g, ''))) return true
+    if (loQueEscribe(r.texto, r.script)) return true
   }
   const plano = comando.replace(/<<-?\s*(['"]?)(\w+)\1[^\n]*\n[\s\S]*?\n[ \t]*\2[ \t]*(?=\n|$)/g, '')
   for (const m of plano.matchAll(new RegExp(INICIO + String.raw`(?:scp|rsync)\s+([^;&|\n]+)`, 'g'))) {

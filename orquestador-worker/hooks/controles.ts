@@ -84,14 +84,18 @@ export function docSinFirmados(texto: string): string {
   return texto.split(/\n\s*\n/).filter(p => !/^\W*(?:orquestador|claude code)\s*,/i.test(p)).join('\n\n')
 }
 
+// Lo que Dani pega puede ser de otro: sirve de pedido, no de decisión suya. Un pegado largo se guarda cortado, sin cierre
+const sinPegado = (t: string) => t.replace(/<pasted_content\b[^>]*>[\s\S]*?(?:<\/pasted_content\b[^>]*>|$)/g, '\n')
+
 /** Las decisiones cuya cita no aparece donde dice, o dice otra cosa, con el motivo. */
 export function citasFalsas(decisiones: readonly Decision[], dichos: readonly string[], doc: string): { decision: Decision; motivo: string }[] {
   const docs = [docSinFirmados(doc)]
+  const suyos = dichos.map(sinPegado).filter(d => d.trim())
   return decisiones.flatMap(d => {
-    const donde = d.fuente === 'doc' ? docs : dichos
+    const donde = d.fuente === 'doc' ? docs : suyos
     const motivo = citaVerificada(d.cita ?? '', donde)
       ? citaEnganosa(d.cita, donde, d.fuente === 'doc')
-      : d.fuente === 'doc' ? 'no está en el Doc (sin contar lo firmado por vos)' : 'no está en lo que Dani escribió o eligió'
+      : d.fuente === 'doc' ? 'no está en el Doc (sin contar lo firmado por vos)' : citaVerificada(d.cita ?? '', dichos) ? 'Dani lo pegó, puede ser de otra persona: preguntale si es su decisión' : 'no está en lo que Dani escribió o eligió'
     return motivo ? [{ decision: d, motivo }] : []
   })
 }

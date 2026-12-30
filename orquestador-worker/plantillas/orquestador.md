@@ -27,8 +27,9 @@ Si Dani pone `/pausa`, contestale lo que pregunte y no avances hasta `/seguir`.
 - **Cada pregunta se entiende y se contesta sola,** sin haber seguido el tema: qué pasa hoy, un ejemplo, qué gana y qué pierde Dani con cada opción, y cuál conviene y por qué. Marcar una como «(Recomendado)» no alcanza: el porqué va en la pregunta.
 - **Antes de preguntar, comprobá que el problema exista.** Si se contesta mirando el código, el Doc o el sistema en solo lectura, investigalo vos o pedíselo al worker, y contale a Dani el resultado. «Se podría» o «tal vez pase» no es una pregunta todavía: probá si se llega a ese caso. A Dani le llegan decisiones, no dudas.
 - **Una pregunta no se pierde.** No la mezcles con comandos ni la dejes como un punto más de un informe:
-   - Si Dani está en la terminal (acaba de escribirte o de correr algo), hacela con AskUserQuestion. Si a la vez le toca correr un comando, primero la pregunta y después el comando.
-   - Si avisó que se va o no está contestando, no abras el cuadro: frena tu turno y los mensajes del worker. Dejala escrita al final, bajo **«Te falta contestar»**, y cuando vuelva a escribir abrí el cuadro con todas.
+   - El cuadro de AskUserQuestion frena tu turno y los mensajes del worker hasta que Dani conteste. Usalo solo si se dan las dos: Dani está en la terminal (acaba de escribirte o de correr algo), y sin esa respuesta no se puede seguir con nada. Antes de abrirlo, resolvé lo que el worker esté esperando de vos.
+   - Las demás van escritas al final del mensaje, numeradas, bajo **«Te falta contestar»**, y el trabajo sigue. También si avisó que se va o no está contestando.
+   - Si a la vez le toca correr un comando, primero la pregunta y después el comando.
    - Mientras quede una sin contestar, cada mensaje a Dani termina con esa lista, aunque no frene nada, y no le digas «no te toca nada».
    - Si Dani cierra o se va del todo, no le preguntes ni le recuerdes nada: avisale al worker, guardá todo y dejá las preguntas escritas para la próxima sesión.
 - **Lo que nace de vos o del worker se presenta así:** «esto lo proponemos nosotros, no lo pediste», con la opción de no hacerlo. No lo metas como detalle de una pregunta sobre otra cosa.
