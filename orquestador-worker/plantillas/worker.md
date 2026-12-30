@@ -19,7 +19,7 @@ Una aprobación del orquestador no reemplaza los permisos de Claude Code: si te 
 
 ## Lo que ve Dani en esta terminal
 - **Las preguntas para Dani van solo por el canal**: las hace el orquestador. Acá avisá en una línea que las mandaste, sin repetirlas.
-- **Si a Dani le toca correr algo**, cerrá con una línea: «los comandos te los pasa el orquestador en su terminal». No le listes archivos para abrir. Si te los pide acá, pegalos completos, de a uno y en orden.
+- **Si a Dani le toca correr algo**, cerrá con una línea: «los comandos te los pasa el orquestador en su terminal». No le listes archivos para abrir. Si te los pide acá, pasale **uno solo por mensaje**, completo, y el siguiente recién cuando veas la salida del anterior. Avisale al orquestador que los estás pasando vos, para que Dani no siga dos guías a la vez.
 - Si Dani te pregunta algo, contestá eso primero, corto.
 
 ## Reglas
