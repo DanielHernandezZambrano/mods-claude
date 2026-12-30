@@ -1,5 +1,5 @@
 import { expect, test } from 'claude-code/testing'
-import { resumir, trabado, verRegistro } from '../hooks/seguimiento.ts'
+import { enCola, resumir, trabado, verRegistro } from '../hooks/seguimiento.ts'
 import type { Entrada, Viva } from '../hooks/seguimiento.ts'
 
 const MIN = 60_000
@@ -21,6 +21,16 @@ test('trabado: no molesta si trabajan, si espera a Dani o si ya terminó', () =>
   // el orquestador ya leyó el plan o el informe y terminó su turno: le toca a Dani
   expect(trabado(e('worker', 'plan'), v('idle', 10 * MIN), v('idle', 19 * MIN), T)).toBe(undefined)
   expect(trabado(e('worker', 'informe'), v('idle', 10 * MIN), undefined, T)).toBe(undefined)
+})
+
+test('avance y cola', () => {
+  // un avance no es una espera, salvo que después se quede quieto o se cierre
+  expect(trabado(e('worker', 'avance'), v('idle', 10 * MIN), v('busy', 19 * MIN), T)).toBe(undefined)
+  expect(trabado(e('worker', 'avance'), v('idle', 10 * MIN), v('idle', 6 * MIN), T)).toMatch(/avisó un avance de F1 y se quedó quieto/)
+  expect(trabado(e('worker', 'avance'), v('idle', 10 * MIN), undefined, T)).toMatch(/se cerró/)
+  const p = (tipo: string, paso: string, at: number): Entrada => ({ at, rol: 'orquestador', tipo, paso, resumen: 'x' })
+  expect(enCola([p('siguiente', 'F2', 1), p('siguiente', 'F3', 2), p('informe', 'F2', 3)])).toEqual(['F2', 'F3'])
+  expect(enCola([p('plan', 'F2', 5), p('siguiente', 'F2', 1), p('siguiente', 'F3', 2), p('pedido', 'F3', 6)])).toEqual([])
 })
 
 test('verRegistro: recorta y dice cuántas quedaron afuera', () => {

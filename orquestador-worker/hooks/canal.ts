@@ -30,9 +30,12 @@ export type Permiso = {
 export const SIN_PERMISO: Permiso = { estado: 'revocado', plan: '', at: 0 }
 
 export const TIPOS: Record<RolCanal, readonly string[]> = {
-  orquestador: ['pedido', 'agregado', 'correccion', 'respuesta'],
-  worker: ['plan', 'informe', 'pregunta'],
+  orquestador: ['pedido', 'siguiente', 'agregado', 'correccion', 'respuesta'],
+  worker: ['plan', 'informe', 'pregunta', 'avance'],
 }
+
+/** Los que llevan lo que pidió Dani, textual y comprobado. */
+export const llevaPedido = (tipo: string): boolean => ['pedido', 'siguiente', 'agregado'].includes(tipo)
 
 export const otroRol = (rol: RolCanal): RolCanal => (rol === 'worker' ? 'orquestador' : 'worker')
 
@@ -69,7 +72,7 @@ export type Mensaje = { tipo: string; paso: string; texto: string; palabras_de_d
 export function mensajeInvalido(rol: RolCanal, m: Mensaje): string | undefined {
   if (!TIPOS[rol].includes(m.tipo)) return 'el ' + rol + ' manda ' + TIPOS[rol].join(', ') + '; «' + m.tipo + '» no.'
   if (!m.paso?.trim() || !m.texto?.trim()) return 'faltan paso o texto.'
-  if ((m.tipo === 'pedido' || m.tipo === 'agregado') && !m.palabras_de_dani?.trim()) return 'un ' + m.tipo + ' lleva en palabras_de_dani lo que pidió Dani, textual, para que el worker lo compare con tu traducción.'
+  if (llevaPedido(m.tipo) && !m.palabras_de_dani?.trim()) return 'un ' + m.tipo + ' lleva en palabras_de_dani lo que pidió Dani, textual, para que el worker lo compare con tu traducción.'
   if (m.tipo === 'correccion' && !(Array.isArray(m.puntos) && m.puntos.some(p => typeof p === 'string' && p.trim()))) {
     return 'una correccion lleva en puntos el nombre corto de cada cosa que corregís; si repetís un punto, con el mismo nombre. Si no ves ese campo, volvé a cargar el esquema con ToolSearch.'
   }
@@ -88,7 +91,7 @@ export function mensajeInvalido(rol: RolCanal, m: Mensaje): string | undefined {
 export function armarMensaje(rol: RolCanal, m: Mensaje, planId?: string, control?: string, esAgregado = false): string {
   const partes = ['[' + rol + ' → ' + otroRol(rol) + '] ' + m.tipo.toUpperCase() + (esAgregado ? ' DEL AGREGADO' : '') + ' · ' + m.paso.trim()]
   if (m.tipo === 'respuesta' && m.palabras_de_dani?.trim()) partes.push('Lo que contestó Dani en la terminal del orquestador, textual (el mod comprobó que lo escribió o lo eligió él):\n«' + m.palabras_de_dani.trim() + '»')
-  if (m.tipo === 'pedido' || m.tipo === 'agregado') partes.push('Lo que pidió Dani, textual:\n«' + m.palabras_de_dani!.trim() + '»')
+  if (llevaPedido(m.tipo)) partes.push('Lo que pidió Dani, textual:\n«' + m.palabras_de_dani!.trim() + '»')
   if (control) partes.push(control)
   partes.push(m.texto.trim())
   if (m.tipo === 'plan') {
@@ -99,6 +102,8 @@ export function armarMensaje(rol: RolCanal, m: Mensaje, planId?: string, control
   const paraCorregir = m.tipo === 'correccion' ? archivosDeCorreccion(m) : []
   if (paraCorregir.length) partes.push('Para esta corrección ya podés editar, sin mandar otro plan: ' + paraCorregir.join(', ') + '. Solo para corregir estos puntos: si hace falta otro archivo o cambia lo que el usuario ve o puede hacer, preguntá antes. Al terminar mandá el informe de ' + m.paso.trim() + ': ahí se cierra.')
   if (m.tipo === 'agregado') partes.push('Lo que ya tenés aprobado de este paso sigue habilitado: seguí con eso. Para este agregado mandá un plan aparte, con los archivos que suma, y no lo empieces hasta que lo apruebe.')
+  if (m.tipo === 'siguiente') partes.push('Queda en cola: lo que tenés en marcha sigue habilitado, terminalo primero. Cuando mandes su informe, empezá este por su plan. Si no tenés nada en marcha, empezalo ahora.')
+  if (m.tipo === 'avance') partes.push('Es solo un aviso: el worker sigue trabajando y no espera respuesta. Si a Dani le sirve, mostráselo.')
   if (planId) partes.push('plan_id: ' + planId + (esAgregado
     ? ' (lo ya aprobado del paso sigue habilitado; el agregado espera a que lo apruebes con aprobar_plan)'
     : ' (la edición del worker sigue bloqueada hasta que lo apruebes con aprobar_plan)'))

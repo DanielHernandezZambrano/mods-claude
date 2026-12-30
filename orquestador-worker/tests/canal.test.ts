@@ -299,6 +299,38 @@ test('enviar y aprobar_plan: el orquestador manda, aprueba y el permiso queda es
   expect(permiso()).toEqual({ ...PLAN, estado: 'aprobado', archivos: ['a.py', 't.py'] })
   ses = 'w'
 
+  // un paso en cola no toca lo que está en marcha; al informar, el worker lo recuerda
+  ses = orquestador
+  const enMarcha = { ...PLAN, estado: 'aprobado' }
+  disco[CANAL + 'w.permiso.json'] = JSON.stringify(enMarcha)
+  const encolar = (paso: string, palabras_de_dani?: string) => llamar(ENVIAR, { tipo: 'siguiente', paso, texto: 'x', palabras_de_dani })
+  expect((await encolar('F7')).deny).toMatch(/palabras_de_dani/)
+  expect((await encolar('F7', 'otra cosa que no dijo')).deny).toMatch(/no es lo que escribió Dani/)
+  expect((await encolar('F1', 'quiero un descuento para clientes frecuentes')).deny).toMatch(/tiene en marcha/)
+  expect((await encolar('F7', 'quiero un descuento para clientes frecuentes')).result).toMatch(/Enviado/)
+  expect(enviados.at(-1)!.text).toMatch(/SIGUIENTE · F7\n\nLo que pidió Dani, textual[\s\S]*Queda en cola/)
+  expect(permiso()).toEqual(enMarcha)
+  // un avance sale sin cerrar el turno, y el orquestador no lo puede mandar
+  expect((await llamar(ENVIAR, { tipo: 'avance', paso: 'F1', texto: 'x' })).deny).toMatch(/«avance» no/)
+  ses = 'w'
+  expect((await llamar(ENVIAR, { tipo: 'avance', paso: 'F1', texto: 'va la mitad' })).result).toMatch(/Seguí con lo tuyo/)
+  expect(permiso()).toEqual(enMarcha)
+  // el informe de otro paso no se compara con el plan aprobado
+  await llamar(ENVIAR, { tipo: 'informe', paso: 'F8', texto: 'investigué' })
+  expect(enviados.at(-1)!.text).toMatch(/no comparé archivos, porque el plan que tiene el worker es de F1/)
+  expect(enviados.at(-1)!.text).not.toMatch(/FUERA DEL PLAN/)
+  expect((await llamar(ENVIAR, { tipo: 'informe', paso: 'F1', texto: 'listo' })).result).toMatch(/Tenés en cola: F7\./)
+  expect(enviados.at(-1)!.text).toMatch(/FUERA DEL PLAN/)
+  // un pedido o una corrección que no llegan dejan el permiso y la cuenta como estaban
+  ses = orquestador
+  llega = false
+  expect((await llamar(ENVIAR, { tipo: 'pedido', paso: 'F6', texto: 'x', palabras_de_dani: 'quiero un descuento para clientes frecuentes' })).deny).toMatch(/no llegó/)
+  expect(permiso()).toEqual(enMarcha)
+  for (let i = 0; i < 4; i++) expect((await llamar(ENVIAR, { tipo: 'correccion', paso: 'F1', texto: 'x', puntos: ['punto nuevo'] })).deny).toMatch(/no llegó/)
+  llega = true
+  expect((await llamar(ENVIAR, { tipo: 'correccion', paso: 'F1', texto: 'x', puntos: ['punto nuevo'] })).result).toMatch(/«punto nuevo» 1 de 3/)
+  ses = 'w'
+
   // un script que va al servidor se lee antes de correr
   disco['/r/leer.sh'] = 'pm2 list'
   disco['/r/borrar.sh'] = 'rm -rf x'

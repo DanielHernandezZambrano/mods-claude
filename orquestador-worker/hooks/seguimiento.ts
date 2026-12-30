@@ -8,7 +8,7 @@ import type { RolCanal } from './canal.ts'
 export type Entrada = {
   at: number
   rol: RolCanal
-  // pedido, agregado, correccion, plan, informe…; aprobado; rechazo (lo frenó el mod)
+  // pedido, siguiente, agregado, correccion, plan, informe, avance…; aprobado; rechazo (lo frenó el mod)
   tipo: string
   paso: string
   resumen: string
@@ -40,6 +40,16 @@ export function verRegistro(entradas: readonly Entrada[], cuantas: number, hora:
   ])
   if (orden.length > cuantas) lineas.unshift('(' + (orden.length - cuantas) + ' anteriores: /canal todo)')
   return lineas.join('\n')
+}
+
+/** Los pasos que quedaron en cola: ni el worker mandó su plan ni volvieron a pedirse. */
+export function enCola(entradas: readonly Entrada[]): string[] {
+  const cola = new Set<string>()
+  for (const e of [...entradas].sort((a, b) => a.at - b.at)) {
+    if (e.tipo === 'siguiente') cola.add(e.paso)
+    else if (e.tipo === 'plan' || e.tipo === 'pedido') cola.delete(e.paso)
+  }
+  return [...cola]
 }
 
 // --- correcciones --------------------------------------------------------
@@ -83,10 +93,13 @@ export function trabado(ultima: Entrada | undefined, orq: Viva | undefined, wrk:
   if (!ultima || !orq) return undefined
   const hace = (v: Viva) => ahora - (v.statusUpdatedAt ?? ahora)
   if (wrk?.status === 'waiting' && hace(wrk) >= PERMISO_MS) return 'el worker está esperando algo tuyo en su terminal (un permiso o una pregunta)'
-  const pendiente = ultima.rol === 'orquestador' && ['pedido', 'agregado', 'correccion', 'respuesta', 'aprobado'].includes(ultima.tipo)
-  if (pendiente && !wrk) return ahora - ultima.at >= PERMISO_MS ? 'el worker se cerró o perdió el rol con ' + ultima.paso + ' pendiente' : undefined
+  const pendiente = ultima.rol === 'orquestador' && ['pedido', 'siguiente', 'agregado', 'correccion', 'respuesta', 'aprobado'].includes(ultima.tipo)
+  // Un avance dice que sigue trabajando: si después se queda quieto, algo pasó
+  const avisado = ultima.rol === 'worker' && ultima.tipo === 'avance'
+  if ((pendiente || avisado) && !wrk) return ahora - ultima.at >= PERMISO_MS ? 'el worker se cerró o perdió el rol con ' + ultima.paso + ' pendiente' : undefined
   if (orq.status !== 'idle') return undefined
   if (pendiente && wrk?.status === 'idle' && hace(wrk) >= QUIETO_MS) return 'el worker está quieto y no contestó: ' + ultima.tipo + ' ' + ultima.paso + ' (puede tener algo en segundo plano)'
+  if (avisado && wrk?.status === 'idle' && hace(wrk) >= QUIETO_MS) return 'el worker avisó un avance de ' + ultima.paso + ' y se quedó quieto (puede tener algo en segundo plano)'
   if (ultima.rol === 'worker' && hace(orq) >= QUIETO_MS && (orq.statusUpdatedAt ?? 0) < ultima.at) return 'el orquestador no tomó lo último del worker: ' + ultima.tipo + ' ' + ultima.paso
   return undefined
 }

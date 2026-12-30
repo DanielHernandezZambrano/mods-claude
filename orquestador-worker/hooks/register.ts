@@ -1,12 +1,12 @@
 import type { EngineInterface, Register } from 'claude-code'
 import { scriptProhibido } from './scripts.ts'
-import { TIPOS, agregadoInvalido, aprobacionInvalida, armarMensaje, elegirPar, mensajeInvalido, otroRol, parseLineas, sumarArchivos, tocaServidor, archivosDeCorreccion, conCorreccion, habilitarCorreccion, SIN_PERMISO } from './canal.ts'
+import { TIPOS, llevaPedido, agregadoInvalido, aprobacionInvalida, armarMensaje, elegirPar, mensajeInvalido, otroRol, parseLineas, sumarArchivos, tocaServidor, archivosDeCorreccion, conCorreccion, habilitarCorreccion, SIN_PERMISO } from './canal.ts'
 import { empezarAMedir, huboCompactacion } from './contexto.ts'
 import { destinosBash, normalizarRuta } from './bash.ts'
 import type { Aprobacion, Ficha, Mensaje, Par, Permiso } from './canal.ts'
 import { citaVerificada, citasFalsas, controlDeArchivos, parseRamas, permitidaEnPausa, respuestasDe, sumarDicho, ultimosDichos } from './controles.ts'
 import type { Rama } from './controles.ts'
-import { resumir, soltarFrenados, sumarCorreccion, sumarEntrada, trabado, verPuntos, verRegistro } from './seguimiento.ts'
+import { enCola, resumir, soltarFrenados, sumarCorreccion, sumarEntrada, trabado, verPuntos, verRegistro } from './seguimiento.ts'
 import type { Entrada, Punto, Viva } from './seguimiento.ts'
 
 // Dos sesiones sobre el mismo repo (el método de Dani):
@@ -398,7 +398,7 @@ async function enviar($: EngineInterface, s: Estado, m: Mensaje): Promise<{ deny
   const invalido = mensajeInvalido(rol, m)
   if (invalido) return { deny: 'orquestador-worker: ' + invalido }
   // En una respuesta es opcional, pero si viene también se comprueba: el worker la toma como el OK de Dani
-  const conCita = m.tipo === 'pedido' || m.tipo === 'agregado' || (m.tipo === 'respuesta' && !!m.palabras_de_dani?.trim())
+  const conCita = llevaPedido(m.tipo) || (m.tipo === 'respuesta' && !!m.palabras_de_dani?.trim())
   if (conCita) {
     const dichos = await leerDichos($, s.root)
     if (!citaVerificada(m.palabras_de_dani!, dichos)) {
@@ -414,18 +414,21 @@ async function enviar($: EngineInterface, s: Estado, m: Mensaje): Promise<{ deny
   if (paraCorregir.length && !(await leerRegistro($, s.root)).some(r => r.tipo === 'aprobado' && r.paso === paso)) {
     return { deny: 'orquestador-worker: archivos en una correccion habilita la edición, y solo vale para un paso con un plan que ya aprobaste. De ' + paso + ' no hay ninguno: mandá la correccion sin archivos y esperá el plan.' }
   }
+  // Si el mensaje no llega, todo vuelve a como estaba
+  const deshacer: (() => Promise<void>)[] = []
   if (m.tipo === 'correccion') {
-    const c = sumarCorreccion(await leerPuntos($, s.root), m.puntos!)
+    const puntos = await leerPuntos($, s.root)
+    const c = sumarCorreccion(puntos, m.puntos!)
     await guardarPuntos($, s.root, c.puntos)
     if (!c.ok) {
       await anotar($, s, { tipo: 'rechazo', paso: m.paso.trim(), resumen: 'tope de correcciones en ' + c.agotados.map(a => '«' + a + '»').join(', ') })
       return { deny: 'orquestador-worker: ya van 3 correcciones por ' + c.agotados.map(a => '«' + a + '»').join(', ') + '. Frená: contale a Dani qué pasa y qué opciones hay. No le cambies el nombre al punto; se destraba cuando Dani conteste. Los otros puntos los podés mandar aparte.' }
     }
+    deshacer.push(() => guardarPuntos($, s.root, puntos))
     cuenta = ' Correcciones: ' + verPuntos(c.puntos) + '.'
   }
   let planId: string | undefined
   let esAgregado = false
-  let deshacer: (() => Promise<void>) | undefined
   const yo = await $.session.id()
   if (m.tipo === 'plan') {
     // Un plan nuevo vuelve a cerrar la edición hasta que lo aprueben
@@ -443,9 +446,16 @@ async function enviar($: EngineInterface, s: Estado, m: Mensaje): Promise<{ deny
   // Un pedido nuevo necesita su propio plan: lo aprobado antes no vale
   if (m.tipo === 'pedido') {
     // Salvo una corrección a medias de otro paso: sigue valiendo para los archivos que nombró
-    const c = (await leerPermiso($, par.sesion))?.correccion
+    const antes = await leerPermiso($, par.sesion)
+    const puntos = await leerPuntos($, s.root)
+    deshacer.push(() => grabarPermiso($, par.sesion, antes ?? SIN_PERMISO), () => guardarPuntos($, s.root, puntos))
+    const c = antes?.correccion
     await escribirPermiso($, par.sesion, 'revocado', '', c && c.paso !== paso ? { correccion: c } : {})
     await guardarPuntos($, s.root, [])
+  }
+  if (m.tipo === 'siguiente') {
+    const p = await leerPermiso($, par.sesion)
+    if (p?.estado === 'aprobado' && p.paso === paso) return { deny: 'orquestador-worker: ' + paso + ' es el paso que el worker tiene en marcha. Si le sumás algo, va como agregado; si lo cambia, como pedido.' }
   }
   // Un agregado se suma a lo aprobado: el worker sigue trabajando mientras planea lo nuevo
   if (m.tipo === 'agregado') {
@@ -455,19 +465,23 @@ async function enviar($: EngineInterface, s: Estado, m: Mensaje): Promise<{ deny
     if (permiso!.estado === 'aprobado' && permiso!.paso === paso) await escribirPermiso($, par.sesion, 'aprobado', permiso!.plan, { ...permiso, agregado: { plan: '', archivos: [] } })
     // Con una corrección abierta, lo demás queda como está: puede ser el plan de otro paso
     else await grabarPermiso($, par.sesion, { ...permiso!, agregado: { plan: '', archivos: [], correccion: true } })
-    deshacer = () => grabarPermiso($, par.sesion, permiso!)
+    deshacer.push(() => grabarPermiso($, par.sesion, permiso!))
   }
   if (paraCorregir.length) {
     const antes = await leerPermiso($, par.sesion)
     await grabarPermiso($, par.sesion, habilitarCorreccion(antes, paso, paraCorregir, await ramasDe($, s.root)))
-    deshacer = () => grabarPermiso($, par.sesion, antes ?? SIN_PERMISO)
+    deshacer.push(() => grabarPermiso($, par.sesion, antes ?? SIN_PERMISO))
   }
   const mio = m.tipo === 'informe' ? await leerPermiso($, yo) : null
   const corregido = mio?.correccion?.paso === paso ? mio.correccion : undefined
-  const revision = m.tipo === 'informe' ? await control($, s, corregido ? conCorreccion(mio!) : mio) : undefined
+  // El plan aprobado puede ser de otro paso: compararlo con ése daría avisos falsos
+  const deOtro = mio?.archivos && !corregido && mio.paso !== undefined && mio.paso !== paso
+  const revision = m.tipo !== 'informe' ? undefined : deOtro
+    ? 'CONTROL DEL MOD: no comparé archivos, porque el plan que tiene el worker es de ' + mio!.paso + ' y este informe es de ' + paso + '. Si este paso cambió algo, miralo en git.'
+    : await control($, s, corregido ? conCorreccion(mio!) : mio)
   const fallo = await mandar($, par.sesion, armarMensaje(rol, m, planId, revision, esAgregado))
   if (fallo) {
-    await deshacer?.()
+    for (const d of deshacer) await d()
     return { deny: 'orquestador-worker: el mensaje no llegó: ' + fallo }
   }
   // Con el informe se termina lo que habilitó la corrección
@@ -481,6 +495,9 @@ async function enviar($: EngineInterface, s: Estado, m: Mensaje): Promise<{ deny
     paso: m.paso.trim(),
     resumen: (revision?.includes('⚠') ? '⚠ con archivos fuera del plan · ' : '') + (conCita ? '«' + resumir(m.palabras_de_dani!) + '»' : m.tipo === 'correccion' ? resumir(m.puntos!.join(', ')) + (paraCorregir.length ? ' · habilita ' + paraCorregir.join(', ') : '') : resumir(m.texto)),
   })
+  if (m.tipo === 'avance') return { result: 'Enviado al orquestador. Seguí con lo tuyo: un avance no espera respuesta.' }
+  const cola = m.tipo === 'informe' ? enCola(await leerRegistro($, s.root)) : []
+  if (cola.length) cuenta += ' Tenés en cola: ' + cola.join(', ') + '. Si ya terminaste lo que estaba en marcha y Dani no pidió cerrar, seguí con su plan.'
   return { result: 'Enviado al ' + otroRol(rol) + '.' + cuenta + ' Terminá tu turno: la respuesta te llega sola, no consultes ni esperes en un bucle.' }
 }
 
@@ -540,7 +557,7 @@ const HERRAMIENTAS = [
   {
     name: 'enviar',
     title: 'Mensaje al otro rol',
-    description: 'Manda un mensaje a la otra sesión del par orquestador/worker de este repo (la encuentra sola). El orquestador manda pedido, agregado, correccion o respuesta; el worker manda plan, informe o pregunta. Mandar un plan deja la edición del worker bloqueada hasta que el orquestador lo apruebe; un pedido nuevo también la bloquea. Un agregado no: suma algo a un paso con el plan aprobado sin frenar lo que ya estaba habilitado.',
+    description: 'Manda un mensaje a la otra sesión del par orquestador/worker de este repo (la encuentra sola). El orquestador manda pedido, siguiente, agregado, correccion o respuesta; el worker manda plan, informe, pregunta o avance. Mandar un plan deja la edición del worker bloqueada hasta que el orquestador lo apruebe; un pedido nuevo también la bloquea. Un agregado no: suma algo a un paso con el plan aprobado sin frenar lo que ya estaba habilitado. Un siguiente es un paso nuevo que queda en cola, sin tocar lo que está en marcha. Un avance es un aviso del worker que no espera respuesta.',
     searchHint: 'orquestador worker enviar mensaje plan informe pedido pregunta',
     inputSchema: {
       type: 'object',
@@ -548,7 +565,7 @@ const HERRAMIENTAS = [
         tipo: { type: 'string', enum: [...TIPOS.orquestador, ...TIPOS.worker] },
         paso: { type: 'string', description: 'ID del paso, como F3.1a' },
         texto: { type: 'string', description: 'El mensaje completo. La otra sesión no ve tu conversación' },
-        palabras_de_dani: { type: 'string', description: 'Obligatorio en un pedido o un agregado, y en una respuesta que lleva el OK de Dani: lo que escribió, copiado textual, sin traducir, resumir ni agregar nada. El mod lo compara con lo que escribió; para saltear una parte, «…»' },
+        palabras_de_dani: { type: 'string', description: 'Obligatorio en un pedido, un siguiente o un agregado, y en una respuesta que lleva el OK de Dani: lo que escribió, copiado textual, sin traducir, resumir ni agregar nada. El mod lo compara con lo que escribió; para saltear una parte, «…»' },
         archivos: { type: 'array', items: { type: 'string' }, description: 'Obligatorio en un plan: rutas desde la raíz del repo que se van a crear, cambiar o borrar. Vale una carpeta terminada en / o un patrón con *, pero solo lo que de verdad vas a tocar. Al mandar el informe, el mod marca lo que quedó afuera. Opcional en una correccion de un paso que ya aprobaste: los archivos exactos que el worker puede editar para corregirlo, sin mandar otro plan' },
         puntos: { type: 'array', items: { type: 'string' }, description: 'Obligatorio en una correccion: nombre corto de cada cosa que corregís. Si es la misma que ya pediste, exactamente el mismo nombre: el mod cuenta hasta 3 por punto' },
       },
